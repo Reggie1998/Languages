@@ -1,0 +1,749 @@
+'use strict';
+/* languageLearn — daily lessons, 3-a-day frequency words, spaced review and small quizzes. */
+
+const COURSES = window.COURSES || {};
+const LS_KEY = 'languageLearn.progress';
+const BOX_DAYS = [0, 1, 2, 4, 8, 16, 32]; // Leitner box -> days until the next review
+const MAX_BOX = BOX_DAYS.length - 1;
+const PASS = 0.7;
+
+// ---------------------------------------------------------------- state
+
+let state = null;
+let saveTimer = null;
+let serverOk = true;
+
+function defaults() {
+  return {
+    version: 1,
+    settings: { lang: 'lt', wordsPerDay: 3, ptVoice: 'pt-BR', rate: 0.85, autoSpeak: true },
+    courses: {},
+  };
+}
+
+async function loadState() {
+  let fromServer = null;
+  try {
+    const r = await fetch('/api/progress', { cache: 'no-store' });
+    if (r.ok) fromServer = await r.json();
+  } catch { serverOk = false; }
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch { /* ignore */ }
+  const base = fromServer && fromServer.version ? fromServer : local && local.version ? local : defaults();
+  const d = defaults();
+  base.settings = Object.assign(d.settings, base.settings || {});
+  base.courses = base.courses || {};
+  if (!COURSES[base.settings.lang]) base.settings.lang = Object.keys(COURSES)[0];
+  state = base;
+}
+
+function save() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    fetch('/api/progress', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) })
+      .then((r) => { serverOk = r.ok; })
+      .catch(() => { serverOk = false; });
+  }, 250);
+}
+
+const course = () => COURSES[state.settings.lang];
+function cs() {
+  const id = state.settings.lang;
+  state.courses[id] = state.courses[id] || { words: {}, lessons: {}, days: {} };
+  return state.courses[id];
+}
+
+// ---------------------------------------------------------------- dates
+
+function dayKey(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function addDays(key, n) {
+  const [y, m, d] = key.split('-').map(Number);
+  return dayKey(new Date(y, m - 1, d + n));
+}
+const today = () => dayKey();
+function prettyDate(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// ---------------------------------------------------------------- helpers
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const pick = (a, n) => shuffle(a).slice(0, n);
+const view = () => $('#view');
+
+function wordByKey(w) { return course().words.find((x) => x.w === w); }
+function rankOf(w) { return course().words.findIndex((x) => x.w === w) + 1; }
+
+function strip(s) {
+  return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[.,!?¿¡;:"'„“”«»()]/g, '').replace(/\s+/g, ' ').trim();
+}
+function norm(s) {
+  return String(s).toLowerCase().normalize('NFC').replace(/[.,!?¿¡;:"'„“”«»()]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// ---------------------------------------------------------------- speech
+
+let voices = [];
+function loadVoices() { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; }
+if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = () => { loadVoices(); }; }
+
+function speechLang() {
+  return state.settings.lang === 'pt' ? state.settings.ptVoice : course().speech;
+}
+function findVoice() {
+  const want = speechLang().toLowerCase();
+  const prefix = want.split('-')[0];
+  const exact = voices.filter((v) => v.lang.toLowerCase().replace('_', '-') === want);
+  const loose = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+  const list = exact.length ? exact : loose;
+  return list.find((v) => /natural|online/i.test(v.name)) || list[0] || null;
+}
+function canSpeak() { return !!(window.speechSynthesis && findVoice()); }
+function speak(text) {
+  const v = findVoice();
+  if (!v) return false;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.voice = v; u.lang = v.lang; u.rate = state.settings.rate;
+  speechSynthesis.speak(u);
+  return true;
+}
+function speakBtn(text) {
+  if (canSpeak()) return `<button class="speak" title="Listen" data-say="${esc(text)}">🔊</button>`;
+  const url = `https://forvo.com/search/${encodeURIComponent(text)}/${course().forvo}/`;
+  return `<a class="speak" title="No ${esc(course().name)} voice on this computer: hear it on Forvo" href="${url}" target="_blank" rel="noopener">🔊</a>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-say]');
+  if (b) { e.preventDefault(); speak(b.dataset.say); }
+});
+
+// ---------------------------------------------------------------- spaced repetition
+
+function introduce(w) {
+  const s = cs();
+  if (s.words[w]) return;
+  s.words[w] = { box: 1, due: addDays(today(), BOX_DAYS[1]), added: today(), right: 0, wrong: 0 };
+}
+/** Record an answer. schedule=true moves the word between Leitner boxes. */
+function grade(w, ok, schedule) {
+  const rec = cs().words[w];
+  if (!rec) return;
+  if (ok) rec.right++; else rec.wrong++;
+  rec.last = today();
+  if (!schedule) {
+    if (!ok) { rec.box = 1; rec.due = addDays(today(), 1); }
+    return;
+  }
+  rec.box = ok ? Math.min(MAX_BOX, rec.box + 1) : 1;
+  rec.due = addDays(today(), BOX_DAYS[rec.box]);
+}
+function dueWords() {
+  const s = cs(); const t = today();
+  return course().words.filter((x) => s.words[x.w] && s.words[x.w].due <= t && s.words[x.w].added !== t).map((x) => x.w);
+}
+function learnedWords() { const s = cs(); return course().words.filter((x) => s.words[x.w]).map((x) => x.w); }
+
+// ---------------------------------------------------------------- daily plan
+
+function nextNewWords(n, exclude = []) {
+  const s = cs();
+  return course().words.filter((x) => !s.words[x.w] && !exclude.includes(x.w)).slice(0, n).map((x) => x.w);
+}
+function nextLesson() { const s = cs(); return course().lessons.find((l) => !s.lessons[l.id]) || null; }
+
+function ensureDay() {
+  const s = cs(); const t = today();
+  if (!s.days[t]) {
+    const lesson = nextLesson();
+    s.days[t] = {
+      newWords: nextNewWords(state.settings.wordsPerDay),
+      lesson: lesson ? lesson.id : null,
+      done: {},
+      reviewCount: dueWords().length,
+    };
+    save();
+  }
+  return s.days[t];
+}
+
+function dayTasks(day) {
+  const lesson = day.lesson ? course().lessons.find((l) => l.id === day.lesson) : null;
+  const tasks = [];
+  if (lesson) {
+    tasks.push({ id: 'lesson', required: true });
+    if (lesson.task) tasks.push({ id: 'task', required: true });
+  }
+  if (day.newWords.length) tasks.push({ id: 'words', required: true });
+  if (day.reviewCount > 0) tasks.push({ id: 'review', required: true });
+  tasks.push({ id: 'quiz', required: true });
+  return tasks;
+}
+function dayComplete(day) { return dayTasks(day).every((t) => day.done[t.id]); }
+function markDone(id) {
+  const day = ensureDay();
+  day.done[id] = true;
+  if (!day.complete && dayComplete(day)) day.complete = true;
+  save();
+}
+
+function streak() {
+  const s = cs();
+  let k = today();
+  if (!(s.days[k] && s.days[k].complete)) k = addDays(k, -1);
+  let n = 0;
+  while (s.days[k] && s.days[k].complete) { n++; k = addDays(k, -1); }
+  return n;
+}
+
+// ---------------------------------------------------------------- questions
+
+function distractorPool(word) {
+  const s = cs();
+  const all = course().words.filter((x) => x.w !== word.w);
+  const known = all.filter((x) => s.words[x.w]);
+  const pool = known.length >= 12 ? known : all.slice(0, Math.max(40, known.length));
+  // same part of speech first (harder, fairer distractors), then anything else
+  const same = pool.filter((x) => x.pos === word.pos);
+  return shuffle(same).concat(shuffle(pool.filter((x) => x.pos !== word.pos)));
+}
+function options(word, field) {
+  const seen = new Set([strip(word[field])]);
+  const out = [];
+  for (const x of distractorPool(word)) {
+    const k = strip(x[field]);
+    if (!seen.has(k)) { seen.add(k); out.push(x[field]); }
+    if (out.length === 3) break;
+  }
+  return shuffle([word[field], ...out]);
+}
+
+/** Build one question about a word. type: toEn | fromEn | type | listen | sentence */
+function wordQuestion(w, type) {
+  const word = wordByKey(w);
+  const L = course().name;
+  switch (type) {
+    case 'toEn':
+      return { kind: 'mc', word: w, prompt: `What does this mean?`, big: word.w, say: word.w, options: options(word, 'en'), answer: word.en };
+    case 'fromEn':
+      return { kind: 'mc', word: w, prompt: `Pick the ${L} word for`, big: word.en, options: options(word, 'w'), answer: word.w, sayAnswer: true };
+    case 'listen':
+      return { kind: 'mc', word: w, prompt: `Listen and pick the word you hear`, big: '🔊', say: word.w, autoSay: true, options: options(word, 'w'), answer: word.w };
+    case 'sentence': {
+      const others = shuffle(course().words.filter((x) => x.w !== w && x.exEn !== word.exEn)).slice(0, 3).map((x) => x.exEn);
+      return { kind: 'mc', word: w, prompt: `What does this sentence mean?`, big: word.ex, say: word.ex, small: true, options: shuffle([word.exEn, ...others]), answer: word.exEn };
+    }
+    case 'type':
+    default:
+      return { kind: 'type', word: w, prompt: `Type the ${L} for`, big: word.en, answer: word.w, accept: [word.w, ...(word.alt || [])] };
+  }
+}
+function lessonQuestions(lesson) {
+  return (lesson.quiz || []).map((q) => ({ kind: 'mc', prompt: lesson.title, big: q.q, small: true, options: shuffle(q.a), answer: q.a[q.c], why: q.why }));
+}
+function reviewType(w) {
+  const rec = cs().words[w];
+  const box = rec ? rec.box : 1;
+  if (box <= 1) return pick(['toEn', 'fromEn'], 1)[0];
+  if (box === 2) return pick(['fromEn', 'sentence', canSpeak() ? 'listen' : 'toEn'], 1)[0];
+  return pick(['type', 'type', 'fromEn', 'sentence'], 1)[0];
+}
+
+// ---------------------------------------------------------------- rendering: shell
+
+function renderLangs() {
+  $('#langs').innerHTML = Object.values(COURSES).map((c) =>
+    `<button class="lang-btn ${c.id === state.settings.lang ? 'active' : ''}" data-lang="${c.id}" title="${esc(c.native)}">${esc(c.name)}</button>`).join('');
+  $('#langs').onclick = (e) => {
+    const b = e.target.closest('[data-lang]');
+    if (!b) return;
+    state.settings.lang = b.dataset.lang;
+    save();
+    route();
+  };
+}
+function renderHeader(r) {
+  renderLangs();
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
+  const n = streak();
+  $('#streak').textContent = n ? `🔥 ${n} day${n === 1 ? '' : 's'}` : '';
+  document.title = `${course().name} · languageLearn`;
+}
+
+let session = null; // active flashcard/quiz run, discarded on navigation
+
+function route() {
+  const hash = location.hash.replace(/^#\/?/, '') || 'today';
+  const [r, arg] = hash.split('/');
+  session = null;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  renderHeader(r);
+  window.scrollTo(0, 0);
+  const views = { today: renderToday, lessons: renderLessons, lesson: () => renderLesson(arg), words: renderWords, practice: renderPractice, sources: renderSources, settings: renderSettings, learn: renderLearnStart, quiz: () => startQuizRoute(arg) };
+  (views[r] || renderToday)();
+}
+
+// ---------------------------------------------------------------- Today
+
+function renderToday() {
+  const c = course(); const s = cs(); const day = ensureDay(); const t = today();
+  const lesson = day.lesson ? c.lessons.find((l) => l.id === day.lesson) : null;
+  const dayNo = Object.keys(s.days).filter((k) => k <= t).length;
+  const due = dueWords();
+  const tip = c.tips[(dayNo - 1) % c.tips.length];
+  const tasks = dayTasks(day);
+  const doneCount = tasks.filter((x) => day.done[x.id]).length;
+  const learned = learnedWords().length;
+
+  const row = (id, icon, title, sub, action) => `
+    <li class="task ${day.done[id] ? 'done' : ''}">
+      <span class="check">✓</span>
+      <div><div class="task-title">${icon} ${title}</div>${sub ? `<div class="task-sub">${sub}</div>` : ''}</div>
+      <div>${action}</div>
+    </li>`;
+
+  const items = [];
+  if (lesson) {
+    items.push(row('lesson', '📖', `Lesson ${c.lessons.indexOf(lesson) + 1}: ${esc(lesson.title)}`, `About ${lesson.minutes || 5} minutes`,
+      `<a class="btn ${day.done.lesson ? 'ghost' : ''} small" href="#/lesson/${lesson.id}">${day.done.lesson ? 'Re-read' : 'Open'}</a>`));
+    if (lesson.task) {
+      items.push(row('task', '✍️', 'Mini task', esc(lesson.task),
+        day.done.task ? '' : `<button class="btn small" data-act="task">I did it</button>`));
+    }
+  } else {
+    items.push(`<li class="task done"><span class="check">✓</span><div><div class="task-title">📖 All lessons finished</div><div class="task-sub">Keep going with words and review; re-read any lesson from the Lessons tab.</div></div><div></div></li>`);
+  }
+  if (day.newWords.length) {
+    items.push(row('words', '🆕', `Learn ${day.newWords.length} new word${day.newWords.length === 1 ? '' : 's'}`,
+      `<div class="chips">${day.newWords.map((w) => `<span class="chip">${esc(w)}</span>`).join('')}</div>`,
+      `<a class="btn ${day.done.words ? 'ghost' : ''} small" href="#/learn">${day.done.words ? 'See again' : 'Start'}</a>`));
+  }
+  if (day.reviewCount > 0) {
+    items.push(row('review', '🔁', 'Review earlier words', day.done.review ? 'Reviewed' : `${due.length} word${due.length === 1 ? '' : 's'} due`,
+      day.done.review ? '' : `<a class="btn small" href="#/quiz/review">Start</a>`));
+  }
+  const quizReady = !day.newWords.length || day.done.words;
+  items.push(row('quiz', '✅', 'Daily quiz', day.done.quiz ? `Passed with ${day.quizScore}%` : quizReady ? `Pass with ${PASS * 100}% or more` : 'Unlocks after you learn today’s words',
+    `<a class="btn ${day.done.quiz ? 'ghost' : ''} small" href="#/quiz/daily" ${quizReady ? '' : 'aria-disabled="true" onclick="return false" style="opacity:.45"'}>${day.done.quiz ? 'Retake' : 'Start'}</a>`));
+
+  const allDone = dayComplete(day);
+  view().innerHTML = `
+    <h1>${esc(c.name)} · Day ${dayNo}</h1>
+    <div class="muted">${prettyDate(t)} · ${doneCount}/${tasks.length} tasks done</div>
+    ${serverOk ? '' : `<div class="banner small">The local server isn’t reachable, so progress is only saved in this browser. Start it with <code>npm start</code>.</div>`}
+    <div class="card tip"><div class="label">Tip of the day</div><div>${tip}</div></div>
+    <div class="card"><ul class="tasks">${items.join('')}</ul></div>
+    ${allDone ? `
+      <div class="card celebrate"><div class="big">🎉</div><h3>Today is done!</h3>
+      <div class="muted">Come back tomorrow for the next lesson and ${state.settings.wordsPerDay} new words. Hungry for more?</div>
+      <div class="btn-row" style="justify-content:center">
+        <button class="btn ghost" data-act="more">Learn ${state.settings.wordsPerDay} more words</button>
+        <a class="btn ghost" href="#/practice">Practice</a>
+      </div></div>` : ''}
+    <h2>Your progress</h2>
+    <div class="stats">
+      <div class="stat"><span class="muted small">Words learned</span><b>${learned} / ${c.words.length}</b><div class="bar"><i style="width:${(learned / c.words.length) * 100}%"></i></div></div>
+      <div class="stat"><span class="muted small">Lessons done</span><b>${Object.keys(s.lessons).length} / ${c.lessons.length}</b><div class="bar"><i style="width:${(Object.keys(s.lessons).length / c.lessons.length) * 100}%"></i></div></div>
+      <div class="stat"><span class="muted small">Words mastered</span><b>${learnedWords().filter((w) => s.words[w].box >= 4).length}</b><span class="muted small">reached box 4+ in review</span></div>
+      <div class="stat"><span class="muted small">Streak</span><b>${streak()} 🔥</b><span class="muted small">days with every task done</span></div>
+    </div>`;
+
+  view().onclick = (e) => {
+    const a = e.target.closest('[data-act]');
+    if (!a) return;
+    if (a.dataset.act === 'task') { markDone('task'); renderToday(); renderHeader('today'); }
+    if (a.dataset.act === 'more') {
+      const more = nextNewWords(state.settings.wordsPerDay, day.newWords);
+      if (!more.length) { alert('You have learned every word in this course!'); return; }
+      day.newWords = day.newWords.concat(more);
+      day.extra = (day.extra || []).concat(more);
+      save();
+      location.hash = '#/learn';
+    }
+  };
+}
+
+// ---------------------------------------------------------------- learning new words (flashcards)
+
+function renderLearnStart() {
+  const day = ensureDay();
+  const s = cs();
+  // show words not yet introduced first; when all are introduced, show the whole set again
+  let list = day.newWords.filter((w) => !s.words[w]);
+  if (!list.length) list = day.newWords.slice();
+  if (!list.length) { location.hash = '#/today'; return; }
+  session = { kind: 'learn', list, i: 0 };
+  renderCard();
+}
+
+function renderCard() {
+  const { list, i } = session;
+  const word = wordByKey(list[i]);
+  const c = course();
+  const wikt = `https://en.wiktionary.org/wiki/${encodeURIComponent(word.w)}#${c.wiktionary}`;
+  view().innerHTML = `
+    <div class="muted"><a href="#/today">← Today</a> · New words</div>
+    <div class="card flash">
+      <div class="progress-dots">${list.map((_, k) => `<i class="${k <= i ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="muted small">#${rankOf(word.w)} most common</div>
+      <div class="word">${esc(word.w)} ${speakBtn(word.w)}</div>
+      <div class="pos">${esc(word.pos || '')}</div>
+      <div class="meaning">${esc(word.en)}</div>
+      ${word.ex ? `<div class="example"><div class="t">${esc(word.ex)} ${speakBtn(word.ex)}</div><div class="muted">${esc(word.exEn)}</div></div>` : ''}
+      ${word.note ? `<div class="note">💡 ${esc(word.note)}</div>` : ''}
+      <div class="small" style="margin-top:12px"><a href="${wikt}" target="_blank" rel="noopener">Full entry on Wiktionary ↗</a></div>
+      <div class="btn-row" style="justify-content:center">
+        ${i > 0 ? '<button class="btn ghost" data-act="prev">Back</button>' : ''}
+        <button class="btn" data-act="next">${i < list.length - 1 ? 'Next word' : 'Got them all'}</button>
+      </div>
+    </div>
+    <p class="muted small" style="text-align:center">Say each word and sentence out loud at least twice. ${canSpeak() ? '' : `No ${esc(c.name)} voice was found on this computer, so 🔊 opens Forvo (native speaker recordings).`}</p>`;
+  if (state.settings.autoSpeak) setTimeout(() => speak(word.w), 150);
+  view().onclick = (e) => {
+    const a = e.target.closest('[data-act]');
+    if (!a) return;
+    if (a.dataset.act === 'prev') { session.i--; renderCard(); }
+    if (a.dataset.act === 'next') {
+      if (session.i < list.length - 1) { session.i++; renderCard(); return; }
+      list.forEach(introduce);
+      markDone('words');
+      view().innerHTML = `<div class="card celebrate"><div class="big">🧠</div><h3>${list.length} word${list.length === 1 ? '' : 's'} added</h3>
+        <div class="muted">They’ll come back for review tomorrow, then after 2, 4, 8… days as you get them right.</div>
+        <div class="btn-row" style="justify-content:center"><a class="btn" href="#/quiz/daily">Take the daily quiz</a><a class="btn ghost" href="#/today">Back to today</a></div></div>`;
+      renderHeader('today');
+    }
+  };
+}
+
+// ---------------------------------------------------------------- quizzes
+
+function startQuizRoute(kind) {
+  const day = ensureDay();
+  const s = cs();
+  let qs = [];
+  let title = '';
+  if (kind === 'daily') {
+    title = 'Daily quiz';
+    const fresh = day.newWords.filter((w) => s.words[w]);
+    fresh.forEach((w) => {
+      const [a, b] = pick(['toEn', 'fromEn', 'type', 'sentence', ...(canSpeak() ? ['listen'] : [])], 2);
+      qs.push(wordQuestion(w, a), wordQuestion(w, b));
+    });
+    const lesson = day.lesson && course().lessons.find((l) => l.id === day.lesson);
+    if (lesson) qs.push(...lessonQuestions(lesson));
+    const older = learnedWords().filter((w) => !fresh.includes(w));
+    pick(older, Math.min(3, older.length)).forEach((w) => qs.push(wordQuestion(w, reviewType(w))));
+    if (!qs.length) { view().innerHTML = `<div class="card">Nothing to quiz yet. <a href="#/today">Back</a></div>`; return; }
+  } else if (kind === 'review') {
+    title = 'Review';
+    const due = dueWords().slice(0, 25);
+    if (!due.length) { markDone('review'); location.hash = '#/today'; return; }
+    qs = due.map((w) => wordQuestion(w, reviewType(w)));
+  } else if (kind && kind.startsWith('lesson-')) {
+    const lesson = course().lessons.find((l) => l.id === kind.slice(7));
+    if (!lesson) { location.hash = '#/lessons'; return; }
+    title = `Lesson quiz: ${lesson.title}`;
+    qs = lessonQuestions(lesson);
+  } else {
+    // practice-mixed | practice-type | practice-listen | practice-sentence | practice-lessons
+    const learned = learnedWords();
+    const mode = (kind || '').replace('practice-', '');
+    if (mode === 'lessons') {
+      title = 'Lesson recap';
+      const done = course().lessons.filter((l) => s.lessons[l.id]);
+      qs = pick(done.flatMap(lessonQuestions), 10);
+    } else {
+      title = { mixed: 'Mixed practice', type: 'Typing drill', listen: 'Listening drill', sentence: 'Sentence practice' }[mode] || 'Practice';
+      const types = { mixed: ['toEn', 'fromEn', 'type', 'sentence'], type: ['type'], listen: ['listen'], sentence: ['sentence'] }[mode] || ['toEn'];
+      qs = pick(learned, 10).map((w) => wordQuestion(w, pick(types, 1)[0]));
+    }
+    if (!qs.length) { view().innerHTML = `<div class="card">Learn some words (or finish a lesson) first, then come back. <a href="#/today">Back to today</a></div>`; return; }
+  }
+  session = { kind: 'quiz', quizKind: kind, title, qs: kind === 'review' ? qs : shuffle(qs), i: 0, right: 0, answered: false, mistakes: [] };
+  renderQuestion();
+}
+
+function renderQuestion() {
+  const q = session.qs[session.i];
+  session.answered = false;
+  const c = course();
+  const head = `<div class="muted"><a href="#/today">← Today</a> · ${esc(session.title)} · ${session.i + 1} / ${session.qs.length}</div>
+    <div class="bar" style="margin:8px 0 0"><i style="width:${(session.i / session.qs.length) * 100}%"></i></div>`;
+  const big = `<div class="q-big" style="${q.small ? 'font-size:22px' : ''}">${q.big === '🔊' ? `<button class="btn" data-say="${esc(q.say)}">🔊 Play again</button>` : esc(q.big)} ${q.say && q.big !== '🔊' ? speakBtn(q.say) : ''}</div>`;
+  let body;
+  if (q.kind === 'mc') {
+    body = `<div class="options">${q.options.map((o, k) => `<button class="option" data-opt="${k}">${k + 1}. ${esc(o)}</button>`).join('')}</div>`;
+  } else {
+    body = `<form class="type-row" id="typeForm" autocomplete="off"><input id="typeIn" placeholder="Type in ${esc(c.name)}…" spellcheck="false" autocapitalize="off"><button class="btn">Check</button></form>
+      <div class="keys">${c.letters.map((l) => `<button type="button" data-key="${l}">${l}</button>`).join('')}</div>`;
+  }
+  view().innerHTML = `${head}<div class="card"><div class="q-prompt">${esc(q.prompt)}</div>${big}${body}<div id="fb"></div></div>`;
+  if (q.autoSay) setTimeout(() => speak(q.say), 200);
+  const input = $('#typeIn');
+  if (input) input.focus();
+
+  view().onclick = (e) => {
+    const opt = e.target.closest('[data-opt]');
+    if (opt && !session.answered) { answer(q.options[Number(opt.dataset.opt)], opt); return; }
+    const key = e.target.closest('[data-key]');
+    if (key && input) { input.setRangeText(key.dataset.key, input.selectionStart, input.selectionEnd, 'end'); input.focus(); return; }
+    if (e.target.closest('[data-act="next"]')) nextQuestion();
+  };
+  const form = $('#typeForm');
+  if (form) form.onsubmit = (e) => { e.preventDefault(); if (!session.answered && input.value.trim()) answer(input.value); else if (session.answered) nextQuestion(); };
+}
+
+function onQuizKey(e) {
+  if (!session || session.kind !== 'quiz') return;
+  if (e.target.tagName === 'INPUT' && !session.answered) return;
+  const q = session.qs[session.i];
+  if (session.answered && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); nextQuestion(); return; }
+  if (!session.answered && q.kind === 'mc' && /^[1-4]$/.test(e.key)) {
+    const k = Number(e.key) - 1;
+    if (q.options[k] !== undefined) answer(q.options[k], document.querySelector(`[data-opt="${k}"]`));
+  }
+}
+document.addEventListener('keydown', onQuizKey);
+
+function answer(given, btn) {
+  const q = session.qs[session.i];
+  session.answered = true;
+  let ok; let accentNote = '';
+  if (q.kind === 'mc') {
+    ok = given === q.answer;
+    document.querySelectorAll('[data-opt]').forEach((b) => {
+      const v = q.options[Number(b.dataset.opt)];
+      b.disabled = true;
+      if (v === q.answer) b.classList.add('correct');
+    });
+    if (!ok && btn) btn.classList.add('wrong');
+  } else {
+    const g = norm(given);
+    ok = q.accept.some((a) => norm(a) === g);
+    if (!ok && q.accept.some((a) => strip(a) === strip(given))) { ok = true; accentNote = `Almost perfect: mind the accents, it’s <b>${esc(q.answer)}</b>.`; }
+    $('#typeIn').disabled = true;
+  }
+  if (ok) session.right++; else session.mistakes.push(q);
+  if (q.word) {
+    const schedule = session.quizKind === 'review';
+    grade(q.word, ok, schedule);
+    save();
+  }
+  const word = q.word ? wordByKey(q.word) : null;
+  const detail = word
+    ? `<div><b>${esc(word.w)}</b> ${speakBtn(word.w)} = ${esc(word.en)}</div>${word.ex ? `<div class="small" style="margin-top:4px">${esc(word.ex)} — <span class="muted">${esc(word.exEn)}</span></div>` : ''}`
+    : q.why ? `<div class="small">${q.why}</div>` : '';
+  $('#fb').innerHTML = `<div class="feedback ${ok ? 'good' : 'bad'}">
+      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b> ${!ok && q.kind === 'type' ? `You wrote “${esc(given)}”.` : ''} ${accentNote}</div>
+      ${!ok && !word ? `<div>Answer: <b>${esc(q.answer)}</b></div>` : ''}
+      ${detail}
+    </div>
+    <div class="btn-row"><button class="btn" data-act="next">${session.i < session.qs.length - 1 ? 'Next' : 'See result'} ⏎</button></div>`;
+  if (word && (q.sayAnswer || q.kind === 'type')) speak(word.w);
+}
+
+function nextQuestion() {
+  if (session.i < session.qs.length - 1) { session.i++; renderQuestion(); return; }
+  finishQuiz();
+}
+
+function finishQuiz() {
+  const { right, qs, quizKind, mistakes } = session;
+  const pct = Math.round((right / qs.length) * 100);
+  const passed = pct >= PASS * 100;
+  let msg = '';
+  if (quizKind === 'daily') {
+    const day = ensureDay();
+    if (passed) { day.quizScore = Math.max(day.quizScore || 0, pct); markDone('quiz'); msg = 'Daily quiz passed.'; }
+    else msg = `You need ${PASS * 100}% to pass. Look over the words again and retake it: the questions change each time.`;
+  } else if (quizKind === 'review') {
+    markDone('review');
+    msg = 'Review done. Words you missed come back tomorrow; the rest move to a longer gap.';
+  } else if (quizKind && quizKind.startsWith('lesson-')) {
+    msg = passed ? 'Nice, the lesson stuck.' : 'Have another look at the lesson and try again.';
+  }
+  session.kind = 'done';
+  view().innerHTML = `
+    <div class="card celebrate">
+      <div class="score" style="color:${passed ? 'var(--good)' : 'var(--bad)'}">${pct}%</div>
+      <div>${right} of ${qs.length} correct</div>
+      <p class="muted">${msg}</p>
+      <div class="btn-row" style="justify-content:center">
+        ${quizKind === 'daily' && !passed ? `<a class="btn" href="#/learn">Look at the words</a><button class="btn ghost" data-act="retry">Retake</button>` : ''}
+        ${quizKind && quizKind.startsWith('practice') ? `<button class="btn" data-act="retry">Another round</button>` : ''}
+        <a class="btn ${quizKind === 'daily' && !passed ? 'ghost' : ''}" href="#/today">Back to today</a>
+      </div>
+    </div>
+    ${mistakes.length ? `<h2>To look at again</h2><div class="card"><table><tbody>${mistakes.map((q) => {
+      const w = q.word && wordByKey(q.word);
+      return w ? `<tr><td class="w"><b>${esc(w.w)}</b> ${speakBtn(w.w)}</td><td>${esc(w.en)}</td><td class="small muted">${esc(w.ex || '')}</td></tr>`
+        : `<tr><td colspan="3">${esc(q.big)} → <b>${esc(q.answer)}</b></td></tr>`;
+    }).join('')}</tbody></table></div>` : ''}`;
+  renderHeader(location.hash.replace(/^#\/?/, '').split('/')[0]);
+  view().onclick = (e) => { if (e.target.closest('[data-act="retry"]')) startQuizRoute(quizKind); };
+}
+
+// ---------------------------------------------------------------- lessons
+
+function renderLessons() {
+  const c = course(); const s = cs(); const next = nextLesson();
+  view().innerHTML = `
+    <h1>${esc(c.name)} lessons</h1>
+    <p class="muted">One lesson a day appears on the Today page. You can open any lesson here at any time.</p>
+    <div class="card"><ul class="lesson-list">${c.lessons.map((l, i) => `
+      <li><span class="num">${i + 1}</span><div><a href="#/lesson/${l.id}">${esc(l.title)}</a><div class="small muted">${esc(l.summary || '')}</div></div>
+      ${s.lessons[l.id] ? '<span class="tick">✓</span>' : next && next.id === l.id ? '<span class="next">NEXT</span>' : ''}</li>`).join('')}
+    </ul></div>`;
+}
+
+function renderLesson(id) {
+  const c = course(); const s = cs();
+  const lesson = c.lessons.find((l) => l.id === id);
+  if (!lesson) { location.hash = '#/lessons'; return; }
+  const idx = c.lessons.indexOf(lesson);
+  const day = ensureDay();
+  const isToday = day.lesson === lesson.id;
+  const table = lesson.table ? `<table><thead><tr>${lesson.table.head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${
+    lesson.table.rows.map((r) => `<tr>${r.map((cell, k) => `<td>${k === 0 ? `<b>${esc(cell)}</b> ${lesson.table.say !== false ? speakBtn(cell) : ''}` : esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+  view().innerHTML = `
+    <div class="muted"><a href="#/lessons">← Lessons</a> · Lesson ${idx + 1} of ${c.lessons.length}</div>
+    <h1>${esc(lesson.title)}</h1>
+    <div class="muted">${esc(lesson.summary || '')}</div>
+    <div class="card lesson-body">
+      ${lesson.body.map((p) => `<p>${p}</p>`).join('')}
+      ${table}
+    </div>
+    ${lesson.tips && lesson.tips.length ? `<div class="card tip"><div class="label">Tips</div><ul>${lesson.tips.map((t) => `<li>${t}</li>`).join('')}</ul></div>` : ''}
+    ${lesson.task ? `<div class="card"><h3>✍️ Mini task</h3><div>${esc(lesson.task)}</div></div>` : ''}
+    ${lesson.links && lesson.links.length ? `<div class="card"><h3>Go deeper</h3><ul>${lesson.links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a>${l.note ? ` <span class="muted small">— ${esc(l.note)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
+    <div class="btn-row">
+      ${s.lessons[lesson.id] ? '<span class="muted">✓ Read</span>' : `<button class="btn" data-act="read">Mark as read</button>`}
+      ${lesson.quiz && lesson.quiz.length ? `<a class="btn ghost" href="#/quiz/lesson-${lesson.id}">Try the lesson quiz</a>` : ''}
+      ${c.lessons[idx + 1] ? `<a class="btn ghost" href="#/lesson/${c.lessons[idx + 1].id}">Next lesson →</a>` : ''}
+    </div>`;
+  view().onclick = (e) => {
+    if (!e.target.closest('[data-act="read"]')) return;
+    s.lessons[lesson.id] = today();
+    if (isToday) markDone('lesson'); else save();
+    location.hash = isToday ? '#/today' : '#/lessons';
+  };
+}
+
+// ---------------------------------------------------------------- words
+
+function renderWords() {
+  const c = course(); const s = cs();
+  const filter = sessionStorage.getItem('wordFilter') || 'learned';
+  const q = sessionStorage.getItem('wordSearch') || '';
+  const t = today();
+  const rows = c.words.map((w, i) => ({ w, i, rec: s.words[w.w] }))
+    .filter(({ rec }) => filter === 'all' || (filter === 'learned' ? rec : filter === 'due' ? rec && rec.due <= t : !rec))
+    .filter(({ w }) => !q || strip(w.w).includes(strip(q)) || w.en.toLowerCase().includes(q.toLowerCase()));
+  const status = (rec) => !rec ? '<span class="box new">new</span>'
+    : `<span class="box" title="Next review ${rec.due}">box ${rec.box}</span>`;
+  view().innerHTML = `
+    <h1>${esc(c.name)} words</h1>
+    <p class="muted">Ranked by how often they’re used. Learned words climb through review boxes 1→6; each box doubles the gap before the next review.</p>
+    <div class="filters">
+      <select id="wf">
+        ${[['learned', 'Learned'], ['due', 'Due for review'], ['upcoming', 'Not learned yet'], ['all', 'All words']].map(([v, l]) => `<option value="${v}" ${v === filter ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+      <input id="ws" placeholder="Search…" value="${esc(q)}">
+      <span class="muted small">${rows.length} shown · ${learnedWords().length} learned of ${c.words.length}</span>
+    </div>
+    <div class="card" style="padding:6px 12px">
+      ${rows.length ? `<table class="word-table"><thead><tr><th>#</th><th>Word</th><th>English</th><th>Example</th><th>Status</th></tr></thead><tbody>
+        ${rows.map(({ w, i, rec }) => `<tr class="${rec ? '' : 'locked'}"><td class="muted">${i + 1}</td><td class="w">${esc(w.w)} ${speakBtn(w.w)}</td><td>${esc(w.en)}</td><td class="small">${esc(w.ex || '')}<div class="muted">${esc(w.exEn || '')}</div></td><td>${status(rec)}</td></tr>`).join('')}
+      </tbody></table>` : `<p class="muted">Nothing here yet.</p>`}
+    </div>`;
+  $('#wf').onchange = (e) => { sessionStorage.setItem('wordFilter', e.target.value); renderWords(); };
+  $('#ws').oninput = (e) => {
+    sessionStorage.setItem('wordSearch', e.target.value);
+    const pos = e.target.selectionStart;
+    renderWords();
+    const el = $('#ws'); el.focus(); el.setSelectionRange(pos, pos);
+  };
+}
+
+// ---------------------------------------------------------------- practice
+
+function renderPractice() {
+  const n = learnedWords().length;
+  const lessonsDone = Object.keys(cs().lessons).length;
+  const tile = (kind, title, sub, ok = true) => `<div class="card"><h3>${title}</h3><div class="muted small">${sub}</div>
+    <div class="btn-row"><a class="btn small" href="#/quiz/practice-${kind}" ${ok ? '' : 'aria-disabled="true" onclick="return false" style="opacity:.45"'}>Start</a></div></div>`;
+  view().innerHTML = `
+    <h1>Practice</h1>
+    <p class="muted">Extra rounds on words you’ve already learned (${n}). Practice doesn’t change your review schedule, except that a missed word comes back tomorrow.</p>
+    ${tile('mixed', '🎲 Mixed round', '10 questions in both directions, plus sentences.', n > 0)}
+    ${tile('type', '⌨️ Typing drill', 'See the English, type the word. The hardest and the best for memory.', n > 0)}
+    ${tile('sentence', '💬 Sentences', 'Read a full example sentence and pick its meaning.', n > 0)}
+    ${tile('listen', '🎧 Listening', canSpeak() ? 'Hear a word, pick it from four.' : `Needs a ${esc(course().name)} voice on this computer (see Settings).`, n > 0 && canSpeak())}
+    ${tile('lessons', '📚 Lesson recap', 'Questions from the lessons you’ve finished.', lessonsDone > 0)}`;
+}
+
+// ---------------------------------------------------------------- sources
+
+function renderSources() {
+  const c = course();
+  view().innerHTML = `
+    <h1>Sources &amp; resources</h1>
+    <p class="muted">Where the word ranking and lesson material come from, and good places to go next.</p>
+    ${c.sources.map((g) => `<div class="card"><h3>${esc(g.group)}</h3><ul class="sources">${g.items.map((it) => `
+      <li><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a><div class="small muted">${esc(it.note || '')}</div></li>`).join('')}</ul></div>`).join('')}`;
+}
+
+// ---------------------------------------------------------------- settings
+
+function renderSettings() {
+  const st = state.settings;
+  const c = course();
+  const v = findVoice();
+  view().innerHTML = `
+    <h1>Settings</h1>
+    <div class="card">
+      <div class="field"><div><b>New words per day</b><div class="muted small">3 is a good, sustainable pace. Applies from tomorrow (or use “learn more” today).</div></div>
+        <select id="wpd">${[1, 2, 3, 4, 5, 6, 8, 10].map((n) => `<option ${n === st.wordsPerDay ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><div><b>Portuguese accent for audio</b><div class="muted small">The words are the same; the pronunciation differs a lot.</div></div>
+        <select id="ptv"><option value="pt-BR" ${st.ptVoice === 'pt-BR' ? 'selected' : ''}>Brazilian (pt-BR)</option><option value="pt-PT" ${st.ptVoice === 'pt-PT' ? 'selected' : ''}>European (pt-PT)</option></select></div>
+      <div class="field"><div><b>Speech speed</b></div>
+        <select id="rate">${[[0.7, 'Slow'], [0.85, 'Relaxed'], [1, 'Normal']].map(([r, l]) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field"><div><b>Play words automatically</b><div class="muted small">On flashcards.</div></div>
+        <input type="checkbox" id="auto" ${st.autoSpeak ? 'checked' : ''}></div>
+      <div class="field"><div><b>Voice for ${esc(c.name)}</b><div class="muted small">${v ? `Using “${esc(v.name)}”.` : `No ${esc(c.name)} voice found. In Microsoft Edge the online “Natural” voices include Lithuanian and both Portuguese accents; on Windows you can also add one under Settings → Time &amp; language → Speech. Until then 🔊 opens Forvo.`}</div></div>
+        <button class="speak" data-say="${esc(c.sample)}">🔊</button></div>
+    </div>
+    <div class="card">
+      <div class="field"><div><b>Reset ${esc(c.name)} progress</b><div class="muted small">Forgets learned words, lessons and streak for this language only.</div></div>
+        <button class="btn ghost small" id="reset">Reset</button></div>
+    </div>
+    <p class="muted small">Progress is saved to <code>data/progress.json</code> in the project folder ${serverOk ? '' : '(server not reachable: saving in this browser for now)'}.</p>`;
+  $('#wpd').onchange = (e) => { st.wordsPerDay = Number(e.target.value); save(); };
+  $('#ptv').onchange = (e) => { st.ptVoice = e.target.value; save(); renderSettings(); };
+  $('#rate').onchange = (e) => { st.rate = Number(e.target.value); save(); };
+  $('#auto').onchange = (e) => { st.autoSpeak = e.target.checked; save(); };
+  $('#reset').onclick = () => {
+    if (!confirm(`Reset all ${c.name} progress? This can’t be undone.`)) return;
+    delete state.courses[c.id];
+    save();
+    location.hash = '#/today';
+  };
+}
+
+// ---------------------------------------------------------------- boot
+
+(async function boot() {
+  await loadState();
+  window.addEventListener('hashchange', route);
+  route();
+  // voices often arrive a moment after load; redraw once so 🔊 buttons use them
+  if (window.speechSynthesis) speechSynthesis.addEventListener('voiceschanged', () => { if (!session) route(); }, { once: true });
+})();

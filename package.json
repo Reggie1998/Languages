@@ -1,0 +1,11 @@
+{
+  "name": "languagelearn",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local daily language trainer: Lithuanian and Portuguese from zero, with English as the base language.",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node scripts/check.js"
+  }
+}

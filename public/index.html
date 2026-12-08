@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>languageLearn</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/today">language<span>Learn</span></a>
+    <div class="langs" id="langs" role="tablist" aria-label="Language"></div>
+    <nav class="nav" id="nav">
+      <a href="#/today" data-route="today">Today</a>
+      <a href="#/lessons" data-route="lessons">Lessons</a>
+      <a href="#/words" data-route="words">Words</a>
+      <a href="#/practice" data-route="practice">Practice</a>
+      <a href="#/sources" data-route="sources">Sources</a>
+      <a href="#/settings" data-route="settings">Settings</a>
+    </nav>
+    <div class="streak" id="streak" title="Days in a row with every daily task done"></div>
+  </header>
+  <main id="view" class="view"><p class="muted">Loading…</p></main>
+
+  <script src="/content/lithuanian.js"></script>
+  <script src="/content/portuguese.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
