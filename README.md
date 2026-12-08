@@ -110,6 +110,23 @@ The key is read only from the environment; it is never saved. Re-running only ma
 - **Record yourself** (on each flashcard): record your attempt, then play the real word and yours one after the other. The recording stays in memory on your device and is never uploaded.
 - **Check my pronunciation** and the **Speaking** practice use the browser's speech recognition to check whether it understood the word. Your voice is sent to the browser maker (Google in Chrome and Edge, Apple in Safari) to be recognised. It doesn't work in Firefox or inside an iPhone home-screen app, and Lithuanian support depends on the browser. Turn it off in Settings. Speaking practice never changes your review schedule.
 
+## Carrots and Morkutė (Lithuanian)
+
+The Lithuanian course has a creamy pink look, even when the phone is in dark mode, and a bunny called Morkutė ("little carrot") on the Today page.
+
+- **Earning carrots 🥕:**
+  - 1 per right answer, up to 30 a day;
+  - 3 per daily task;
+  - 8 for finishing every task of the day;
+  - 10 extra on streak days 3, 7, 14, 21, 30, 50 and more;
+  - 2 for a perfect quiz.
+  
+  A small bunny pops up with a pat each time.
+- **Feeding:** give her up to 5 carrots a day. She gets a pink bow at 10 carrots eaten, a flower at 25 and a Lithuanian scarf at 50.
+- **Pats:** tap her or press **Pat** for a pat. She answers in Lithuanian, with the English beside it.
+
+The look and the bunny are set per course in `COURSE_LOOK` in `public/app.js`.
+
 ## Content
 
 - `content/lithuanian.js`: 200 words, 20 lessons

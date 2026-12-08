@@ -80,6 +80,12 @@ function sanitizeState(raw) {
         res.days[k] = nd;
       }
     }
+    if (isObj(src.bunny)) {
+      const b = src.bunny;
+      res.bunny = { carrots: int(b.carrots, 0, 1e6, 0), eaten: int(b.eaten, 0, 1e6, 0), pats: int(b.pats, 0, 1e7, 0) };
+      if (isDate(b.fedDay)) { res.bunny.fedDay = b.fedDay; res.bunny.fedToday = int(b.fedToday, 0, 100, 0); }
+      if (isDate(b.earnDay)) { res.bunny.earnDay = b.earnDay; res.bunny.answerCarrots = int(b.answerCarrots, 0, 1000, 0); }
+    }
     out.courses[c.id] = res;
   }
   return out;
@@ -456,9 +462,12 @@ function dayTasks(day) {
 function dayComplete(day) { return dayTasks(day).every((t) => day.done[t.id]); }
 function markDone(id) {
   const day = ensureDay();
+  const fresh = !day.done[id];
   day.done[id] = true;
-  if (!day.complete && dayComplete(day)) day.complete = true;
+  const completedNow = !day.complete && dayComplete(day);
+  if (completedNow) day.complete = true;
   save();
+  if (fresh) rewardTask(id, completedNow);
 }
 
 function streak() {
@@ -468,6 +477,164 @@ function streak() {
   let n = 0;
   while (s.days[k] && s.days[k].complete) { n++; k = addDays(k, -1); }
   return n;
+}
+
+// ---------------------------------------------------------------- look & rewards: carrots for Morkutė the bunny
+// Lithuanian gets a creamy pink look and a bunny. Carrots are earned by learning
+// (1 per right answer, up to 30 a day; 3 per daily task; a bonus for finishing the day
+// and for streaks) and can be fed to the bunny, up to 5 a day. Tapping her gives her a pat.
+
+const COURSE_LOOK = { lt: { theme: 'pink', themeColor: '#fcefea', bunny: true } };
+const look = () => COURSE_LOOK[state.settings.lang] || {};
+const ANSWER_CARROTS_PER_DAY = 30;
+const FEEDS_PER_DAY = 5;
+const STREAK_MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 365];
+const ACCESSORIES = [
+  { at: 10, key: 'bow', name: 'a pink bow' },
+  { at: 25, key: 'flower', name: 'a flower' },
+  { at: 50, key: 'scarf', name: 'a Lithuanian scarf' },
+];
+const PRAISE = [['Puiku!', 'Great!'], ['Šaunu!', 'Awesome!'], ['Valio!', 'Hooray!'], ['Nuostabu!', 'Wonderful!'], ['Labai gerai!', 'Very good!']];
+const BUNNY_SAYS = {
+  pat: [['Ačiū!', 'Thank you!'], ['Dar!', 'More!'], ['Myliu tave!', 'I love you!'], ['Kaip gera!', 'That’s nice!'], ['Hi hi!', '(happy bunny noises)']],
+  feed: [['Skanu!', 'Yummy!'], ['Ačiū už morką!', 'Thanks for the carrot!'], ['Mmm, morka!', 'Mmm, a carrot!'], ['Dar vieną?', 'One more?']],
+  full: [['Pilnas pilvukas!', 'Tummy’s full!'], ['Užteks šiandien.', 'Enough for today.']],
+  hungry: [['Labas!', 'Hi!'], ['Aš alkana…', 'I’m hungry…'], ['Gal morką?', 'A carrot, maybe?']],
+};
+const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
+
+function bunny() {
+  const s = cs();
+  s.bunny = s.bunny || { carrots: 0, eaten: 0, pats: 0 };
+  return s.bunny;
+}
+function fedToday() { const b = bunny(); return b.fedDay === today() ? b.fedToday || 0 : 0; }
+
+function renderCarrots(bump) {
+  const el = $('#carrots');
+  if (!el) return;
+  el.textContent = look().bunny ? `🥕 ${bunny().carrots}` : '';
+  if (bump) { el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }
+}
+
+/** One carrot for a right answer, up to a daily limit. Returns whether one was given. */
+function earnForAnswer() {
+  if (!look().bunny) return false;
+  const b = bunny(); const t = today();
+  if (b.earnDay !== t) { b.earnDay = t; b.answerCarrots = 0; }
+  if (b.answerCarrots >= ANSWER_CARROTS_PER_DAY) return false;
+  b.answerCarrots++;
+  b.carrots++;
+  save();
+  renderCarrots(true);
+  return true;
+}
+
+function earn(n, title, big) {
+  if (!look().bunny) return;
+  bunny().carrots += n;
+  save();
+  renderCarrots(true);
+  const [lt, en] = pickOne(PRAISE);
+  celebrate(title, `${big ? `${lt} <span class="muted">(${en})</span> ` : ''}Pat pat! <b>+${n} 🥕</b>`, big);
+}
+
+function rewardTask(id, completedNow) {
+  if (!look().bunny) return;
+  if (completedNow) {
+    const n = streak();
+    const milestone = STREAK_MILESTONES.includes(n);
+    earn(3 + 5 + (milestone ? 10 : 0), milestone ? `${n} days in a row!` : 'Every task done today!', true);
+    return;
+  }
+  const names = { lesson: 'Lesson read', task: 'Mini task done', words: 'New words learned', review: 'Review done', quiz: 'Daily quiz passed' };
+  earn(3, names[id] || 'Task done', false);
+}
+
+/** A little bunny pops up at the bottom with a pat. Tap to close. */
+function celebrate(title, html, big) {
+  const box = $('#toasts');
+  if (!box) return;
+  const t = document.createElement('div');
+  t.className = `toast ${big ? 'big' : ''}`;
+  t.innerHTML = `${bunnySvg({ cls: 'patting happy', eaten: bunny().eaten })}<div><b>${esc(title)}</b><div class="small">${html}</div></div>`;
+  const close = () => { t.classList.add('leaving'); setTimeout(() => t.remove(), 300); };
+  t.onclick = close;
+  box.appendChild(t);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(close, big ? 5000 : 3000);
+}
+
+/** The bunny, as inline SVG. Accessories appear as she eats more carrots. */
+function bunnySvg({ cls = '', eaten = 0 } = {}) {
+  const has = (key) => eaten >= ACCESSORIES.find((a) => a.key === key).at;
+  const ink = '#4a2a36'; const line = '#e8c3cb';
+  return `<svg class="bunny ${cls}" viewBox="0 0 120 132" aria-hidden="true">
+    <g class="ears">
+      <g class="ear l"><ellipse cx="42" cy="36" rx="12" ry="30" fill="#fff" stroke="${line}" stroke-width="2"/><ellipse cx="42" cy="39" rx="6" ry="21" fill="#f8c9d3"/></g>
+      <g class="ear r"><ellipse cx="78" cy="36" rx="12" ry="30" fill="#fff" stroke="${line}" stroke-width="2"/><ellipse cx="78" cy="39" rx="6" ry="21" fill="#f8c9d3"/></g>
+    </g>
+    ${has('scarf') ? `<g><rect x="30" y="108" width="60" height="6" rx="3" fill="#fdb913"/><rect x="30" y="114" width="60" height="6" fill="#006a44"/><rect x="30" y="120" width="60" height="6" rx="3" fill="#c1272d"/><rect x="74" y="118" width="9" height="13" rx="2" fill="#c1272d"/></g>` : ''}
+    <ellipse cx="60" cy="82" rx="38" ry="34" fill="#fff" stroke="${line}" stroke-width="2"/>
+    <g class="eyes-open"><circle cx="46" cy="78" r="4.5" fill="${ink}"/><circle cx="74" cy="78" r="4.5" fill="${ink}"/><circle cx="47.5" cy="76.5" r="1.5" fill="#fff"/><circle cx="75.5" cy="76.5" r="1.5" fill="#fff"/></g>
+    <g class="eyes-happy" fill="none" stroke="${ink}" stroke-width="3" stroke-linecap="round"><path d="M40 80 q6 -7 12 0"/><path d="M68 80 q6 -7 12 0"/></g>
+    <ellipse cx="37" cy="90" rx="7" ry="4" fill="#f9b9c8"/><ellipse cx="83" cy="90" rx="7" ry="4" fill="#f9b9c8"/>
+    <path d="M55.5 85 h9 l-4.5 4.5 z" fill="#ee8aa4" stroke="#ee8aa4" stroke-width="1.5" stroke-linejoin="round"/>
+    <path class="mouth" d="M60 90 q-3.5 5 -8 2.5 M60 90 q3.5 5 8 2.5" stroke="${ink}" stroke-width="2" fill="none" stroke-linecap="round"/>
+    ${has('bow') ? '<g transform="translate(30 50) rotate(-15)"><path d="M0 0 l-11 -7 v14 z M0 0 l11 -7 v14 z" fill="#f17ca0" stroke="#d8577f" stroke-width="1.5" stroke-linejoin="round"/><circle r="3.5" fill="#d8577f"/></g>' : ''}
+    ${has('flower') ? '<g transform="translate(88 52)">' + [0, 72, 144, 216, 288].map((r) => `<ellipse rx="4" ry="6.5" transform="rotate(${r}) translate(0 -6)" fill="#fff4b8" stroke="#f2c94c" stroke-width="1"/>`).join('') + '<circle r="3.5" fill="#f2994a"/></g>' : ''}
+    <g class="munch-carrot"><path d="M60 94 l-6 20 q6 4 12 0 z" fill="#f28c28" stroke="#d9731b" stroke-width="1.5" stroke-linejoin="round"/><path d="M57 94 q3 -8 3 0 q3 -9 4 0" fill="#5aa84f" stroke="#3f8a37" stroke-width="1.5"/></g>
+    <g class="paw"><ellipse cx="60" cy="30" rx="17" ry="11" fill="#fde3d6" stroke="${line}" stroke-width="2"/><circle cx="50" cy="24" r="3" fill="#f6b6c5"/><circle cx="60" cy="21" r="3" fill="#f6b6c5"/><circle cx="70" cy="24" r="3" fill="#f6b6c5"/></g>
+    <g class="fx" font-size="14" fill="#e0587f"><text x="12" y="62">♥</text><text x="98" y="56">♥</text><text x="104" y="84">♥</text></g>
+  </svg>`;
+}
+
+function bunnyCard(say) {
+  const b = bunny();
+  const fed = fedToday();
+  const next = ACCESSORIES.find((a) => b.eaten < a.at);
+  const [lt, en] = say || (b.carrots && fed < FEEDS_PER_DAY ? pickOne(BUNNY_SAYS.hungry) : fed >= FEEDS_PER_DAY ? pickOne(BUNNY_SAYS.full) : ['Labas!', 'Hi! Learn something to earn me carrots.']);
+  return `<div class="card bunny-card" id="bunnyCard">
+    <button class="bunny-btn" data-bunny="pat" title="Give Morkutė a pat">${bunnySvg({ eaten: b.eaten })}</button>
+    <div class="bunny-side">
+      <h3>Morkutė <span class="muted small">(“little carrot”)</span></h3>
+      <div class="bubble">${esc(lt)} <span class="muted small">${esc(en)}</span></div>
+      <div class="bunny-hearts" title="Carrots eaten today">${'♥'.repeat(fed)}${'♡'.repeat(FEEDS_PER_DAY - fed)}</div>
+      <div class="small muted">🥕 ${b.carrots} to give · ${b.eaten} eaten · ${b.pats} pat${b.pats === 1 ? '' : 's'}</div>
+      <div class="btn-row">
+        <button class="btn small" data-bunny="feed" ${b.carrots > 0 && fed < FEEDS_PER_DAY ? '' : 'disabled'}>Feed a carrot 🥕</button>
+        <button class="btn ghost small" data-bunny="pat">Pat 🤍</button>
+      </div>
+      ${next ? `<div class="small muted" style="margin-top:6px">${next.at - b.eaten} more carrot${next.at - b.eaten === 1 ? '' : 's'} until ${next.name}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+function bunnyAction(act) {
+  const b = bunny();
+  let say; let cls;
+  if (act === 'feed') {
+    if (b.carrots <= 0 || fedToday() >= FEEDS_PER_DAY) return;
+    const before = b.eaten;
+    if (b.fedDay !== today()) { b.fedDay = today(); b.fedToday = 0; }
+    b.carrots--; b.eaten++; b.fedToday++;
+    say = fedToday() >= FEEDS_PER_DAY ? pickOne(BUNNY_SAYS.full) : pickOne(BUNNY_SAYS.feed);
+    cls = 'munching happy';
+    const unlocked = ACCESSORIES.find((a) => before < a.at && b.eaten >= a.at);
+    if (unlocked) setTimeout(() => celebrate(`Morkutė got ${unlocked.name}!`, `She’s eaten ${b.eaten} carrots. Pat pat!`, true), 900);
+  } else {
+    b.pats++;
+    say = pickOne(BUNNY_SAYS.pat);
+    cls = 'patting happy';
+  }
+  save();
+  renderCarrots();
+  const card = $('#bunnyCard');
+  if (!card) return;
+  card.outerHTML = bunnyCard(say);
+  const svg = $('#bunnyCard .bunny');
+  svg.classList.add(...cls.split(' '));
+  setTimeout(() => svg.classList.remove(...cls.split(' ')), 1400);
 }
 
 // ---------------------------------------------------------------- questions
@@ -626,6 +793,11 @@ function renderLangs() {
 }
 function renderHeader(r) {
   renderLangs();
+  const lk = look();
+  document.documentElement.dataset.theme = lk.theme || '';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = lk.themeColor || '#2f6f5e';
+  renderCarrots();
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
   const n = streak();
   $('#streak').textContent = n ? `🔥 ${n} day${n === 1 ? '' : 's'}` : '';
@@ -696,6 +868,7 @@ function renderToday() {
     <div class="muted">${prettyDate(t)} · ${doneCount}/${tasks.length} tasks done</div>
     <div class="card tip"><div class="label">Tip of the day</div><div>${tip}</div></div>
     <div class="card"><ul class="tasks">${items.join('')}</ul></div>
+    ${look().bunny ? bunnyCard() : ''}
     ${allDone ? `
       <div class="card celebrate"><div class="big">🎉</div><h3>Today is done!</h3>
       <div class="muted">Come back tomorrow for the next lesson and ${esc(state.settings.wordsPerDay)} new words. Hungry for more?</div>
@@ -712,6 +885,8 @@ function renderToday() {
     </div>`;
 
   view().onclick = (e) => {
+    const bn = e.target.closest('[data-bunny]');
+    if (bn && !bn.disabled) { bunnyAction(bn.dataset.bunny); return; }
     const a = e.target.closest('[data-act]');
     if (!a) return;
     if (a.dataset.act === 'task') { markDone('task'); renderToday(); renderHeader('today'); }
@@ -921,6 +1096,7 @@ function answer(given, btn) {
     $('#typeIn').disabled = true;
   }
   if (ok) session.right++; else session.mistakes.push(q);
+  const carrot = ok && earnForAnswer() ? '<span class="carrot-pop">+1 🥕</span>' : '';
   // speech recognition can mishear, so speaking never moves a word back in review
   if (q.word && q.kind !== 'speak') {
     const schedule = session.quizKind === 'review';
@@ -936,7 +1112,7 @@ function answer(given, btn) {
     ? `<div><b>${esc(word.w)}</b> ${speakBtn(word.w)} = ${esc(word.en)}</div>${word.ex ? `<div class="small" style="margin-top:4px">${esc(word.ex)} — <span class="muted">${esc(word.exEn)}</span></div>` : ''}`
     : q.why ? `<div class="small">${q.why}</div>` : '';
   $('#fb').innerHTML = `<div class="feedback ${ok ? 'good' : 'bad'}">
-      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b> ${!ok && q.kind === 'type' && !typedDiff ? `You wrote “${esc(given)}”.` : ''} ${q.kind === 'speak' && given.heard[0] ? `Heard “${esc(given.heard[0])}”.` : ''} ${accentNote}</div>
+      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b>${carrot} ${!ok && q.kind === 'type' && !typedDiff ? `You wrote “${esc(given)}”.` : ''} ${q.kind === 'speak' && given.heard[0] ? `Heard “${esc(given.heard[0])}”.` : ''} ${accentNote}</div>
       ${typedDiff}
       ${!ok && !word ? `<div>Answer: <b>${esc(q.answer)}</b></div>` : ''}
       ${detail}
@@ -968,6 +1144,7 @@ function finishQuiz() {
     msg = passed ? 'Nice, the lesson stuck.' : 'Have another look at the lesson and try again.';
   }
   session.kind = 'done';
+  if (counted >= 3 && right === counted) earn(2, 'Perfect score!', false);
   view().innerHTML = `
     <div class="card celebrate">
       ${counted ? `<div class="score" style="color:${passed ? 'var(--good)' : 'var(--bad)'}">${pct}%</div>

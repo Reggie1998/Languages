@@ -235,3 +235,79 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .right .d-sub, .right .d-missing { background: var(--good); color: #fff; }
 .d-accent { text-decoration: underline wavy var(--warn); text-underline-offset: 4px; }
 @media (max-width: 640px) { .q-big.cloze { font-size: 20px; } .diff-letters { font-size: 18px; } }
+
+/* ---------------------------------------------------------------- creamy pink theme (Lithuanian)
+   Always light, also when the device is in dark mode. */
+:root[data-theme="pink"] {
+  color-scheme: light;
+  --bg: #fcefea; --panel: #fffaf7; --ink: #4a2a36; --muted: #8a6470; --line: #f2d8d8;
+  --accent: #b9476e; --accent-soft: #fbe1e8; --warn: #a8521a; --bad: #b3261e; --bad-soft: #fde4e1;
+  --good: #2f7a45; --good-soft: #e5f3e6;
+  --shadow: 0 1px 2px rgba(185, 71, 110, .06), 0 4px 14px rgba(185, 71, 110, .07);
+  background: var(--bg);
+}
+:root[data-theme="pink"] body { background: radial-gradient(circle at 15% 0%, #fde3e3 0, transparent 40%), var(--bg); background-attachment: fixed; }
+:root[data-theme="pink"] .card { border-radius: 16px; }
+:root[data-theme="pink"] .btn, :root[data-theme="pink"] .lang-btn { border-radius: 999px; }
+
+/* ---------------------------------------------------------------- carrots, bunny and pats */
+.carrots { font-weight: 700; color: var(--warn); white-space: nowrap; }
+.carrots:empty { display: none; }
+.carrots.bump { animation: bump .5s ease; }
+@keyframes bump { 40% { transform: scale(1.35); } }
+.carrot-pop { display: inline-block; margin-left: 6px; font-weight: 700; color: var(--warn); animation: pop-up .9s ease; }
+@keyframes pop-up { 0% { transform: translateY(6px); opacity: 0; } 40% { opacity: 1; } 100% { transform: none; } }
+
+.bunny-card { display: flex; gap: 18px; align-items: center; }
+.bunny-btn { border: 0; background: none; padding: 0; cursor: pointer; flex: 0 0 auto; border-radius: 50%; }
+.bunny-btn:focus-visible { outline: 3px solid var(--accent); }
+.bunny-card .bunny { width: 130px; height: 140px; }
+.bunny-side { flex: 1; min-width: 0; }
+.bunny-side h3 { margin-bottom: 4px; }
+.bubble { display: inline-block; background: var(--accent-soft); border-radius: 14px 14px 14px 4px; padding: 6px 12px; margin: 2px 0 8px; }
+.bunny-hearts { color: var(--accent); letter-spacing: 3px; font-size: 18px; }
+.bunny-side .btn-row { margin-top: 10px; }
+
+.bunny { overflow: visible; }
+.bunny .eyes-happy, .bunny .paw, .bunny .munch-carrot, .bunny .fx { display: none; }
+.bunny.happy .eyes-happy { display: inline; }
+.bunny.happy .eyes-open { display: none; }
+.bunny .ear { transform-box: fill-box; transform-origin: 50% 100%; }
+.bunny .ear.l { animation: ear-l 4s ease-in-out infinite; }
+.bunny .ear.r { animation: ear-r 4s ease-in-out infinite; }
+@keyframes ear-l { 0%, 80%, 100% { transform: rotate(-6deg); } 88% { transform: rotate(-14deg); } }
+@keyframes ear-r { 0%, 80%, 100% { transform: rotate(6deg); } 90% { transform: rotate(12deg); } }
+.bunny.patting .paw { display: inline; animation: pat .4s ease-in-out 3; }
+.bunny.patting .ears { animation: squish .4s ease-in-out 3; transform-origin: 60px 60px; }
+@keyframes pat { 0%, 100% { transform: translateY(-12px); } 50% { transform: translateY(2px); } }
+@keyframes squish { 50% { transform: scaleY(.86) translateY(8px); } }
+.bunny.munching .munch-carrot { display: inline; animation: munch .3s ease-in-out 4; transform-origin: 60px 100px; }
+.bunny.munching .mouth { animation: munch .3s ease-in-out 4; transform-origin: 60px 92px; }
+@keyframes munch { 50% { transform: scale(.85) translateY(2px); } }
+.bunny.patting .fx, .bunny.munching .fx { display: inline; }
+.bunny .fx text { animation: float-up 1.3s ease-out forwards; }
+.bunny .fx text:nth-child(2) { animation-delay: .25s; }
+.bunny .fx text:nth-child(3) { animation-delay: .5s; }
+@keyframes float-up { 0% { transform: translateY(0); opacity: 0; } 20% { opacity: 1; } 100% { transform: translateY(-30px); opacity: 0; } }
+
+.toasts { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 50; display: grid; gap: 8px; width: min(92vw, 420px); pointer-events: none; }
+.toast {
+  pointer-events: auto; cursor: pointer; display: flex; align-items: center; gap: 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 8px 16px 8px 8px;
+  box-shadow: 0 8px 30px rgba(74, 42, 54, .18); animation: toast-in .35s ease;
+}
+.toast .bunny { width: 58px; height: 62px; flex: 0 0 auto; }
+.toast.big { padding: 14px 18px 14px 10px; }
+.toast.big .bunny { width: 90px; height: 96px; }
+.toast.big b { font-size: 18px; }
+.toast.leaving { animation: toast-out .3s ease forwards; }
+@keyframes toast-in { from { transform: translateY(20px) scale(.95); opacity: 0; } }
+@keyframes toast-out { to { transform: translateY(20px); opacity: 0; } }
+
+@media (max-width: 640px) {
+  .bunny-card { gap: 10px; }
+  .bunny-card .bunny { width: 96px; height: 104px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bunny *, .bunny, .toast, .carrots.bump, .carrot-pop { animation: none !important; }
+}
