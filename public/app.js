@@ -19,7 +19,7 @@ let storage = 'device';
 function defaults() {
   return {
     version: 1,
-    settings: { lang: 'lt', wordsPerDay: 3, ptVoice: 'pt-BR', rate: 0.85, autoSpeak: true },
+    settings: { lang: 'lt', wordsPerDay: 3, ptVoice: 'pt-BR', rate: 0.85, autoSpeak: true, speechCheck: true },
     courses: {},
   };
 }
@@ -43,6 +43,7 @@ function sanitizeState(raw) {
     ptVoice: ['pt-BR', 'pt-PT'].includes(st.ptVoice) ? st.ptVoice : d.settings.ptVoice,
     rate: [0.7, 0.85, 1].includes(st.rate) ? st.rate : d.settings.rate,
     autoSpeak: typeof st.autoSpeak === 'boolean' ? st.autoSpeak : d.settings.autoSpeak,
+    speechCheck: typeof st.speechCheck === 'boolean' ? st.speechCheck : d.settings.speechCheck,
   };
   const courses = isObj(raw.courses) ? raw.courses : {};
   for (const c of Object.values(COURSES)) {
@@ -154,7 +155,26 @@ function norm(s) {
   return String(s).toLowerCase().normalize('NFC').replace(/[.,!?¿¡;:"'„“”«»()]/g, '').replace(/\s+/g, ' ').trim();
 }
 
-// ---------------------------------------------------------------- speech
+// ---------------------------------------------------------------- audio: files, device voices, Forvo
+
+// Pre-generated audio (scripts/make-audio.js) is preferred: same voice on every device, works offline.
+// public/audio/manifest.json lists which texts have a file for which voice.
+let audioManifest = { ext: 'mp3', voices: {} };
+const audioSets = {};
+async function loadAudioManifest() {
+  try {
+    const r = await fetch('audio/manifest.json', { cache: 'no-cache' });
+    if (!r.ok) return;
+    const m = await r.json();
+    if (!m || typeof m !== 'object' || typeof m.voices !== 'object') return;
+    audioManifest = { ext: m.ext === 'wav' ? 'wav' : 'mp3', voices: {} };
+    for (const [voice, info] of Object.entries(m.voices)) {
+      if (!/^[a-z]{2}-[A-Z]{2}$/.test(voice) || !info || !Array.isArray(info.files)) continue;
+      audioManifest.voices[voice] = { name: String(info.name || ''), count: info.files.length };
+      audioSets[voice] = new Set(info.files.filter((f) => typeof f === 'string' && /^[0-9a-z]+$/.test(f)));
+    }
+  } catch { /* no audio files: device voices / Forvo are used */ }
+}
 
 let voices = [];
 function loadVoices() { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; }
@@ -163,6 +183,12 @@ if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = ()
 function speechLang() {
   return state.settings.lang === 'pt' ? state.settings.ptVoice : course().speech;
 }
+function audioUrl(text) {
+  const voice = speechLang();
+  const key = LLShared.audioKey(text);
+  return audioSets[voice] && audioSets[voice].has(key) ? `audio/${voice}/${key}.${audioManifest.ext}` : null;
+}
+function hasAudioFiles() { const v = audioManifest.voices[speechLang()]; return !!(v && v.count); }
 function findVoice() {
   const want = speechLang().toLowerCase();
   const prefix = want.split('-')[0];
@@ -172,25 +198,188 @@ function findVoice() {
   return list.find((v) => /natural|online/i.test(v.name)) || list[0] || null;
 }
 function canSpeak() { return !!(window.speechSynthesis && findVoice()); }
+/** Can this exact text be played (file or device voice)? */
+function canSay(text) { return !!audioUrl(text) || canSpeak(); }
+
+const player = new Audio();
+function stopAudio() {
+  player.pause();
+  if (window.speechSynthesis) speechSynthesis.cancel();
+}
+/** Play a text. Resolves when playback ends (or right away if nothing could play). */
 function speak(text) {
+  stopAudio();
+  const url = audioUrl(text);
+  if (url) {
+    return new Promise((resolve) => {
+      player.src = url;
+      player.playbackRate = state.settings.rate;
+      player.onended = player.onerror = () => resolve(true);
+      player.play().catch(() => (speakWithVoice(text) ? resolve(true) : resolve(false)));
+    });
+  }
+  return new Promise((resolve) => { if (!speakWithVoice(text, resolve)) resolve(false); });
+}
+function speakWithVoice(text, done) {
   const v = findVoice();
   if (!v) return false;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.voice = v; u.lang = v.lang; u.rate = state.settings.rate;
+  if (done) u.onend = u.onerror = () => done(true);
   speechSynthesis.speak(u);
   return true;
 }
 function speakBtn(text) {
-  if (canSpeak()) return `<button class="speak" title="Listen" data-say="${esc(text)}">🔊</button>`;
+  if (canSay(text)) return `<button class="speak" title="Listen" data-say="${esc(text)}">🔊</button>`;
   const url = `https://forvo.com/search/${encodeURIComponent(text)}/${course().forvo}/`;
-  return `<a class="speak" title="No ${esc(course().name)} voice on this computer: hear it on Forvo" href="${url}" target="_blank" rel="noopener">🔊</a>`;
+  return `<a class="speak" title="No ${esc(course().name)} audio on this device: hear it on Forvo" href="${url}" target="_blank" rel="noopener">🔊</a>`;
 }
-document.addEventListener('click', (e) => {
+
+// ---------------------------------------------------------------- your voice: record & compare, speech check
+
+const canRecord = () => !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const canCheckSpeech = () => !!Recognition && state.settings.speechCheck;
+
+let recorder = null;      // active MediaRecorder
+let myClip = null;        // { text, url } of the latest recording, kept in memory only
+
+async function toggleRecording(text, btn, onDone) {
+  if (recorder) { recorder.stop(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    alert('Microphone access was blocked. Allow the microphone for this site to record yourself.');
+    return;
+  }
+  stopAudio();
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    stream.getTracks().forEach((t) => t.stop());
+    recorder = null;
+    if (myClip) URL.revokeObjectURL(myClip.url);
+    myClip = { text, url: URL.createObjectURL(new Blob(chunks, { type: chunks[0] ? chunks[0].type : 'audio/webm' })) };
+    onDone();
+  };
+  recorder.start();
+  btn.textContent = '⏹ Stop';
+  btn.classList.add('recording');
+  setTimeout(() => { if (recorder) recorder.stop(); }, 6000);
+}
+function playMine() {
+  if (!myClip) return Promise.resolve();
+  stopAudio();
+  return new Promise((resolve) => {
+    player.src = myClip.url;
+    player.playbackRate = 1;
+    player.onended = player.onerror = () => resolve();
+    player.play().catch(() => resolve());
+  });
+}
+
+/** Listen once and return what the browser's speech recognition heard (up to 5 guesses). */
+function listenOnce() {
+  return new Promise((resolve, reject) => {
+    const r = new Recognition();
+    r.lang = speechLang();
+    r.interimResults = false;
+    r.maxAlternatives = 5;
+    r.continuous = false;
+    let got = [];
+    r.onresult = (e) => { got = Array.from(e.results[0] || []).map((a) => a.transcript); };
+    r.onerror = (e) => reject(new Error(e.error || 'error'));
+    r.onend = () => resolve(got);
+    stopAudio();
+    r.start();
+  });
+}
+/** Does any of the heard transcripts contain the target as whole words? (accents and case ignored) */
+function heardIt(heard, targets) {
+  const words = (s) => strip(s).split(' ').filter(Boolean);
+  return heard.some((h) => {
+    const hw = words(h);
+    return targets.some((t) => {
+      const tw = words(t);
+      for (let i = 0; i + tw.length <= hw.length; i++) if (tw.every((x, k) => hw[i + k] === x)) return true;
+      return false;
+    });
+  });
+}
+const SPEECH_ERRORS = {
+  'not-allowed': 'Microphone access was blocked for this site.',
+  'service-not-allowed': 'Speech recognition isn’t allowed here (on iPhone it doesn’t work in Home-Screen apps; try Safari itself).',
+  'language-not-supported': 'This browser can’t recognise this language. Use “Record yourself” instead.',
+  'network': 'Speech recognition needs an internet connection.',
+  'no-speech': 'I didn’t hear anything. Tap and try again.',
+  'audio-capture': 'No microphone was found.',
+};
+async function checkSpeech(targets) {
+  try {
+    const heard = await listenOnce();
+    if (!heard.length) return { ok: false, heard, msg: SPEECH_ERRORS['no-speech'] };
+    return { ok: heardIt(heard, targets), heard };
+  } catch (e) {
+    return { ok: false, heard: [], msg: SPEECH_ERRORS[e.message] || `Speech recognition stopped (${esc(e.message)}).`, failed: true };
+  }
+}
+
+/** “Record yourself” and “Check my pronunciation” buttons for one word or phrase. */
+function voiceTools(text, accept) {
+  const parts = [];
+  if (canRecord()) parts.push(`<button class="btn ghost small" data-rec="${esc(text)}">🎙 Record yourself</button>`);
+  if (canCheckSpeech()) parts.push(`<button class="btn ghost small" data-check="${esc(text)}" data-accept="${esc(JSON.stringify(accept || [text]))}">🗣 Check my pronunciation</button>`);
+  if (!parts.length) return '';
+  return `<div class="voice-tools"><div class="btn-row" style="justify-content:center">${parts.join('')}</div><div class="voice-out small"></div></div>`;
+}
+function renderVoiceOut(box, html) { const out = box.querySelector('.voice-out'); if (out) out.innerHTML = html; }
+
+document.addEventListener('click', async (e) => {
   if (e.target.closest('a[aria-disabled="true"]')) { e.preventDefault(); e.stopPropagation(); return; }
   const b = e.target.closest('[data-say]');
-  if (b) { e.preventDefault(); speak(b.dataset.say); }
+  if (b) { e.preventDefault(); speak(b.dataset.say); return; }
+
+  const rec = e.target.closest('[data-rec]');
+  if (rec) {
+    const box = rec.closest('.voice-tools');
+    const text = rec.dataset.rec;
+    toggleRecording(text, rec, () => {
+      rec.textContent = '🎙 Record again';
+      rec.classList.remove('recording');
+      renderVoiceOut(box, `<div class="btn-row" style="justify-content:center">
+        <button class="btn small" data-compare="${esc(text)}">↔ Native, then me</button>
+        <button class="btn ghost small" data-mine>▶ Just me</button></div>`);
+    });
+    return;
+  }
+  if (e.target.closest('[data-mine]')) { playMine(); return; }
+  const cmp = e.target.closest('[data-compare]');
+  if (cmp) { await speak(cmp.dataset.compare); await new Promise((r) => setTimeout(r, 350)); playMine(); return; }
+
+  const chk = e.target.closest('[data-check]');
+  if (chk && !chk.disabled) {
+    const box = chk.closest('.voice-tools');
+    let accept = [chk.dataset.check];
+    try { accept = JSON.parse(chk.dataset.accept); } catch { /* keep default */ }
+    chk.disabled = true;
+    chk.textContent = '👂 Listening…';
+    renderVoiceOut(box, '<span class="muted">Say it now.</span>');
+    const res = await checkSpeech(accept);
+    chk.disabled = false;
+    chk.textContent = '🗣 Check again';
+    renderVoiceOut(box, speechVerdict(res));
+  }
 });
+function speechVerdict(res) {
+  if (res.msg && !res.heard.length) return `<span class="muted">${res.msg}</span>`;
+  const heard = res.heard[0] ? `Heard “${esc(res.heard[0])}”.` : '';
+  return res.ok
+    ? `<span class="good-text">✓ ${heard} Sounds right!</span>`
+    : `<span class="bad-text">✗ ${heard} Not quite: listen again and retry.</span>`;
+}
 
 // ---------------------------------------------------------------- spaced repetition
 
@@ -292,7 +481,7 @@ function options(word, field) {
   return shuffle([word[field], ...out]);
 }
 
-/** Build one question about a word. type: toEn | fromEn | type | listen | sentence */
+/** Build one question about a word. type: toEn | fromEn | type | listen | dictation | sentence | speak */
 function wordQuestion(w, type) {
   const word = wordByKey(w);
   const L = course().name;
@@ -303,6 +492,10 @@ function wordQuestion(w, type) {
       return { kind: 'mc', word: w, prompt: `Pick the ${L} word for`, big: word.en, options: options(word, 'w'), answer: word.w, sayAnswer: true };
     case 'listen':
       return { kind: 'mc', word: w, prompt: `Listen and pick the word you hear`, big: '🔊', say: word.w, autoSay: true, options: options(word, 'w'), answer: word.w };
+    case 'dictation':
+      return { kind: 'type', word: w, prompt: `Listen and type what you hear`, big: '🔊', say: word.w, autoSay: true, answer: word.w, accept: [word.w, ...(word.alt || [])] };
+    case 'speak':
+      return { kind: 'speak', word: w, prompt: `Say this out loud`, big: word.w, say: word.w, sub: word.en, answer: word.w, accept: [word.w, ...(word.alt || [])] };
     case 'sentence': {
       const others = shuffle(course().words.filter((x) => x.w !== w && x.exEn !== word.exEn)).slice(0, 3).map((x) => x.exEn);
       return { kind: 'mc', word: w, prompt: `What does this sentence mean?`, big: word.ex, say: word.ex, small: true, options: shuffle([word.exEn, ...others]), answer: word.exEn };
@@ -319,8 +512,9 @@ function reviewType(w) {
   const rec = cs().words[w];
   const box = rec ? rec.box : 1;
   if (box <= 1) return pick(['toEn', 'fromEn'], 1)[0];
-  if (box === 2) return pick(['fromEn', 'sentence', canSpeak() ? 'listen' : 'toEn'], 1)[0];
-  return pick(['type', 'type', 'fromEn', 'sentence'], 1)[0];
+  const audio = canSay(w);
+  if (box === 2) return pick(['fromEn', 'sentence', audio ? 'listen' : 'toEn'], 1)[0];
+  return pick(['type', 'type', 'fromEn', 'sentence', audio ? 'dictation' : 'type'], 1)[0];
 }
 
 // ---------------------------------------------------------------- rendering: shell
@@ -350,7 +544,8 @@ function route() {
   const hash = location.hash.replace(/^#\/?/, '') || 'today';
   const [r, arg] = hash.split('/');
   session = null;
-  if (window.speechSynthesis) speechSynthesis.cancel();
+  stopAudio();
+  if (recorder) recorder.stop();
   renderHeader(r);
   window.scrollTo(0, 0);
   const views = { today: renderToday, lessons: renderLessons, lesson: () => renderLesson(arg), words: renderWords, practice: renderPractice, sources: renderSources, settings: renderSettings, learn: renderLearnStart, quiz: () => startQuizRoute(arg) };
@@ -464,13 +659,14 @@ function renderCard() {
       <div class="meaning">${esc(word.en)}</div>
       ${word.ex ? `<div class="example"><div class="t">${esc(word.ex)} ${speakBtn(word.ex)}</div><div class="muted">${esc(word.exEn)}</div></div>` : ''}
       ${word.note ? `<div class="note">💡 ${esc(word.note)}</div>` : ''}
+      ${voiceTools(word.w, [word.w, ...(word.alt || [])])}
       <div class="small" style="margin-top:12px"><a href="${wikt}" target="_blank" rel="noopener">Full entry on Wiktionary ↗</a></div>
       <div class="btn-row" style="justify-content:center">
         ${i > 0 ? '<button class="btn ghost" data-act="prev">Back</button>' : ''}
         <button class="btn" data-act="next">${i < list.length - 1 ? 'Next word' : 'Got them all'}</button>
       </div>
     </div>
-    <p class="muted small" style="text-align:center">Say each word and sentence out loud at least twice. ${canSpeak() ? '' : `No ${esc(c.name)} voice was found on this computer, so 🔊 opens Forvo (native speaker recordings).`}</p>`;
+    <p class="muted small" style="text-align:center">Say each word and sentence out loud at least twice. ${canSay(word.w) ? '' : `No ${esc(c.name)} audio is available on this device, so 🔊 opens Forvo (native speaker recordings).`}</p>`;
   if (state.settings.autoSpeak) setTimeout(() => speak(word.w), 150);
   view().onclick = (e) => {
     const a = e.target.closest('[data-act]');
@@ -499,7 +695,7 @@ function startQuizRoute(kind) {
     title = 'Daily quiz';
     const fresh = day.newWords.filter((w) => s.words[w]);
     fresh.forEach((w) => {
-      const [a, b] = pick(['toEn', 'fromEn', 'type', 'sentence', ...(canSpeak() ? ['listen'] : [])], 2);
+      const [a, b] = pick(['toEn', 'fromEn', 'type', 'sentence', ...(canSay(w) ? ['listen', 'dictation'] : [])], 2);
       qs.push(wordQuestion(w, a), wordQuestion(w, b));
     });
     const lesson = day.lesson && course().lessons.find((l) => l.id === day.lesson);
@@ -526,13 +722,14 @@ function startQuizRoute(kind) {
       const done = course().lessons.filter((l) => s.lessons[l.id]);
       qs = pick(done.flatMap(lessonQuestions), 10);
     } else {
-      title = { mixed: 'Mixed practice', type: 'Typing drill', listen: 'Listening drill', sentence: 'Sentence practice' }[mode] || 'Practice';
-      const types = { mixed: ['toEn', 'fromEn', 'type', 'sentence'], type: ['type'], listen: ['listen'], sentence: ['sentence'] }[mode] || ['toEn'];
-      qs = pick(learned, 10).map((w) => wordQuestion(w, pick(types, 1)[0]));
+      title = { mixed: 'Mixed practice', type: 'Typing drill', listen: 'Listening drill', dictation: 'Dictation', speak: 'Speaking', sentence: 'Sentence practice' }[mode] || 'Practice';
+      const types = { mixed: ['toEn', 'fromEn', 'type', 'sentence'], type: ['type'], listen: ['listen'], dictation: ['dictation'], speak: ['speak'], sentence: ['sentence'] }[mode] || ['toEn'];
+      const pool = ['listen', 'dictation'].includes(mode) ? learned.filter((w) => canSay(w)) : learned;
+      qs = pick(pool, 10).map((w) => wordQuestion(w, pick(types, 1)[0]));
     }
     if (!qs.length) { view().innerHTML = `<div class="card">Learn some words (or finish a lesson) first, then come back. <a href="#/today">Back to today</a></div>`; return; }
   }
-  session = { kind: 'quiz', quizKind: kind, title, qs: kind === 'review' ? qs : shuffle(qs), i: 0, right: 0, answered: false, mistakes: [] };
+  session = { kind: 'quiz', quizKind: kind, title, qs: kind === 'review' ? qs : shuffle(qs), i: 0, right: 0, skipped: 0, answered: false, mistakes: [] };
   renderQuestion();
 }
 
@@ -546,6 +743,10 @@ function renderQuestion() {
   let body;
   if (q.kind === 'mc') {
     body = `<div class="options">${q.options.map((o, k) => `<button class="option" data-opt="${k}">${k + 1}. ${esc(o)}</button>`).join('')}</div>`;
+  } else if (q.kind === 'speak') {
+    body = `<div class="muted" style="margin:-8px 0 14px">${esc(q.sub)}</div>
+      <div class="btn-row"><button class="btn" data-act="listen">🎙 Tap and say it</button><button class="btn ghost" data-act="skip">Skip</button></div>
+      <div class="voice-out small" id="speakOut"></div>`;
   } else {
     body = `<form class="type-row" id="typeForm" autocomplete="off"><input id="typeIn" placeholder="Type in ${esc(c.name)}…" spellcheck="false" autocapitalize="off"><button class="btn">Check</button></form>
       <div class="keys">${c.letters.map((l) => `<button type="button" data-key="${l}">${l}</button>`).join('')}</div>`;
@@ -561,6 +762,19 @@ function renderQuestion() {
     const key = e.target.closest('[data-key]');
     if (key && input) { input.setRangeText(key.dataset.key, input.selectionStart, input.selectionEnd, 'end'); input.focus(); return; }
     if (e.target.closest('[data-act="next"]')) nextQuestion();
+    if (e.target.closest('[data-act="skip"]') && !session.answered) { session.skipped++; nextQuestion(); }
+    const lis = e.target.closest('[data-act="listen"]');
+    if (lis && !lis.disabled && !session.answered) {
+      lis.disabled = true;
+      lis.textContent = '👂 Listening…';
+      checkSpeech(q.accept).then((res) => {
+        if (session.qs[session.i] !== q) return;
+        lis.disabled = false;
+        lis.textContent = '🎙 Try again';
+        if (res.failed || (!res.heard.length)) { $('#speakOut').innerHTML = speechVerdict(res); return; }
+        answer(res);
+      });
+    }
   };
   const form = $('#typeForm');
   if (form) form.onsubmit = (e) => { e.preventDefault(); if (!session.answered && input.value.trim()) answer(input.value); else if (session.answered) nextQuestion(); };
@@ -590,6 +804,9 @@ function answer(given, btn) {
       if (v === q.answer) b.classList.add('correct');
     });
     if (!ok && btn) btn.classList.add('wrong');
+  } else if (q.kind === 'speak') {
+    ok = given.ok;
+    document.querySelectorAll('[data-act="listen"], [data-act="skip"]').forEach((b) => b.remove());
   } else {
     const g = norm(given);
     ok = q.accept.some((a) => norm(a) === g);
@@ -597,7 +814,8 @@ function answer(given, btn) {
     $('#typeIn').disabled = true;
   }
   if (ok) session.right++; else session.mistakes.push(q);
-  if (q.word) {
+  // speech recognition can mishear, so speaking never moves a word back in review
+  if (q.word && q.kind !== 'speak') {
     const schedule = session.quizKind === 'review';
     grade(q.word, ok, schedule);
     save();
@@ -607,12 +825,13 @@ function answer(given, btn) {
     ? `<div><b>${esc(word.w)}</b> ${speakBtn(word.w)} = ${esc(word.en)}</div>${word.ex ? `<div class="small" style="margin-top:4px">${esc(word.ex)} — <span class="muted">${esc(word.exEn)}</span></div>` : ''}`
     : q.why ? `<div class="small">${q.why}</div>` : '';
   $('#fb').innerHTML = `<div class="feedback ${ok ? 'good' : 'bad'}">
-      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b> ${!ok && q.kind === 'type' ? `You wrote “${esc(given)}”.` : ''} ${accentNote}</div>
+      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b> ${!ok && q.kind === 'type' ? `You wrote “${esc(given)}”.` : ''} ${q.kind === 'speak' && given.heard[0] ? `Heard “${esc(given.heard[0])}”.` : ''} ${accentNote}</div>
       ${!ok && !word ? `<div>Answer: <b>${esc(q.answer)}</b></div>` : ''}
       ${detail}
     </div>
+    ${q.kind === 'speak' && word ? voiceTools(word.w, q.accept).replace('🗣 Check my pronunciation', '🗣 Check again') : ''}
     <div class="btn-row"><button class="btn" data-act="next">${session.i < session.qs.length - 1 ? 'Next' : 'See result'} ⏎</button></div>`;
-  if (word && (q.sayAnswer || q.kind === 'type')) speak(word.w);
+  if (word && (q.sayAnswer || q.kind === 'type' || (q.kind === 'speak' && !ok))) speak(word.w);
 }
 
 function nextQuestion() {
@@ -621,8 +840,9 @@ function nextQuestion() {
 }
 
 function finishQuiz() {
-  const { right, qs, quizKind, mistakes } = session;
-  const pct = Math.round((right / qs.length) * 100);
+  const { right, qs, quizKind, mistakes, skipped } = session;
+  const counted = qs.length - (skipped || 0);
+  const pct = counted ? Math.round((right / counted) * 100) : 0;
   const passed = pct >= PASS * 100;
   let msg = '';
   if (quizKind === 'daily') {
@@ -638,8 +858,9 @@ function finishQuiz() {
   session.kind = 'done';
   view().innerHTML = `
     <div class="card celebrate">
-      <div class="score" style="color:${passed ? 'var(--good)' : 'var(--bad)'}">${pct}%</div>
-      <div>${right} of ${qs.length} correct</div>
+      ${counted ? `<div class="score" style="color:${passed ? 'var(--good)' : 'var(--bad)'}">${pct}%</div>
+      <div>${right} of ${counted} correct${skipped ? ` · ${skipped} skipped` : ''}</div>`
+        : `<div class="score muted">–</div><div>All ${skipped} skipped</div>`}
       <p class="muted">${msg}</p>
       <div class="btn-row" style="justify-content:center">
         ${quizKind === 'daily' && !passed ? `<a class="btn" href="#/learn">Look at the words</a><button class="btn ghost" data-act="retry">Retake</button>` : ''}
@@ -742,6 +963,7 @@ function renderWords() {
 
 function renderPractice() {
   const n = learnedWords().length;
+  const listenOk = hasAudioFiles() || canSpeak();
   const lessonsDone = Object.keys(cs().lessons).length;
   const tile = (kind, title, sub, ok = true) => `<div class="card"><h3>${title}</h3><div class="muted small">${sub}</div>
     <div class="btn-row"><a class="btn small" href="#/quiz/practice-${kind}" ${ok ? '' : 'aria-disabled="true"'}>Start</a></div></div>`;
@@ -751,7 +973,9 @@ function renderPractice() {
     ${tile('mixed', '🎲 Mixed round', '10 questions in both directions, plus sentences.', n > 0)}
     ${tile('type', '⌨️ Typing drill', 'See the English, type the word. The hardest and the best for memory.', n > 0)}
     ${tile('sentence', '💬 Sentences', 'Read a full example sentence and pick its meaning.', n > 0)}
-    ${tile('listen', '🎧 Listening', canSpeak() ? 'Hear a word, pick it from four.' : `Needs a ${esc(course().name)} voice on this computer (see Settings).`, n > 0 && canSpeak())}
+    ${tile('listen', '🎧 Listening', listenOk ? 'Hear a word, pick it from four.' : `Needs ${esc(course().name)} audio (see Settings).`, n > 0 && listenOk)}
+    ${tile('dictation', '✍️ Dictation', listenOk ? 'Hear a word and type how it’s spelled.' : `Needs ${esc(course().name)} audio (see Settings).`, n > 0 && listenOk)}
+    ${tile('speak', '🗣 Speaking', canCheckSpeech() ? 'Read each word aloud; the browser checks whether it understood you. Doesn’t affect your review schedule.' : 'Needs speech recognition: Chrome or Edge, or Safari (not the Home-Screen app). Turn it on in Settings.', n > 0 && canCheckSpeech())}
     ${tile('lessons', '📚 Lesson recap', 'Questions from the lessons you’ve finished.', lessonsDone > 0)}`;
 }
 
@@ -772,6 +996,7 @@ function renderSettings() {
   const st = state.settings;
   const c = course();
   const v = findVoice();
+  const audioInfo = hasAudioFiles() ? audioManifest.voices[speechLang()] : null;
   view().innerHTML = `
     <h1>Settings</h1>
     <div class="card">
@@ -783,8 +1008,18 @@ function renderSettings() {
         <select id="rate">${[[0.7, 'Slow'], [0.85, 'Relaxed'], [1, 'Normal']].map(([r, l]) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="field"><div><b>Play words automatically</b><div class="muted small">On flashcards.</div></div>
         <input type="checkbox" id="auto" ${st.autoSpeak ? 'checked' : ''}></div>
-      <div class="field"><div><b>Voice for ${esc(c.name)}</b><div class="muted small">${v ? `Using “${esc(v.name)}”.` : `No ${esc(c.name)} voice found. In Microsoft Edge the online “Natural” voices include Lithuanian and both Portuguese accents; on Windows you can also add one under Settings → Time &amp; language → Speech. Until then 🔊 opens Forvo.`}</div></div>
+      <div class="field"><div><b>Audio for ${esc(c.name)}</b><div class="muted small">${audioInfo
+          ? `Recorded neural voice “${esc(audioInfo.name)}” (${audioInfo.count} clips, generated with Azure AI Speech).`
+          : v ? `No audio files yet; using this device’s voice “${esc(v.name)}”.`
+          : `No audio files yet and no ${esc(c.name)} voice on this device, so 🔊 opens Forvo.`}</div></div>
         <button class="speak" data-say="${esc(c.sample)}">🔊</button></div>
+      ${audioInfo && navigator.serviceWorker && navigator.serviceWorker.controller ? `
+      <div class="field"><div><b>Offline audio</b><div class="muted small">Clips you’ve played already work offline. Download all ${esc(c.name)} clips (${esc(speechLang())}) to have every word offline.</div><div class="small" id="dlStatus"></div></div>
+        <button class="btn ghost small" id="dlAudio">Download</button></div>` : ''}
+      <div class="field"><div><b>Pronunciation check</b><div class="muted small">${Recognition
+          ? 'Uses this browser’s speech recognition to check words you say. Your voice is sent to the browser maker (Google or Apple) to be recognised. “Record yourself” stays on this device.'
+          : 'This browser has no speech recognition (Firefox, and iPhone Home-Screen apps). “Record yourself” still works.'}</div></div>
+        <input type="checkbox" id="speechCheck" ${st.speechCheck ? 'checked' : ''} ${Recognition ? '' : 'disabled'}></div>
     </div>
     <div class="card">
       <div class="field"><div><b>Reset ${esc(c.name)} progress</b><div class="muted small">Forgets learned words, lessons and streak for this language only.</div></div>
@@ -801,6 +1036,8 @@ function renderSettings() {
   $('#ptv').onchange = (e) => { st.ptVoice = e.target.value; save(); renderSettings(); };
   $('#rate').onchange = (e) => { st.rate = Number(e.target.value); save(); };
   $('#auto').onchange = (e) => { st.autoSpeak = e.target.checked; save(); };
+  $('#speechCheck').onchange = (e) => { st.speechCheck = e.target.checked; save(); };
+  if ($('#dlAudio')) $('#dlAudio').onclick = downloadAudio;
   $('#export').onclick = exportBackup;
   $('#import').onclick = () => $('#importFile').click();
   $('#importFile').onchange = (e) => importBackup(e.target.files[0]);
@@ -810,6 +1047,29 @@ function renderSettings() {
     save();
     location.hash = '#/today';
   };
+}
+
+// ---------------------------------------------------------------- offline audio
+
+async function downloadAudio() {
+  const btn = $('#dlAudio'); const status = $('#dlStatus');
+  const voice = speechLang();
+  const urls = [...(audioSets[voice] || [])].map((k) => `audio/${voice}/${k}.${audioManifest.ext}`);
+  btn.disabled = true;
+  let done = 0; let failed = 0;
+  const queue = urls.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const u = queue.shift();
+      // the service worker stores every successful response for offline use
+      try { const r = await fetch(u); if (!r.ok) failed++; } catch { failed++; }
+      done++;
+      if (status && (done % 10 === 0 || done === urls.length)) status.textContent = `${done} / ${urls.length}`;
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (status) status.textContent = failed ? `Done, but ${failed} clips failed. Try again when online.` : `All ${urls.length} clips are available offline.`;
+  btn.disabled = false;
 }
 
 // ---------------------------------------------------------------- backup
@@ -840,7 +1100,7 @@ async function importBackup(file) {
 // ---------------------------------------------------------------- boot
 
 (async function boot() {
-  await loadState();
+  await Promise.all([loadState(), loadAudioManifest()]);
   if (storage === 'device' && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   // offline support only for the installed (hosted) app; the local server always serves fresh files
   if (storage === 'device' && 'serviceWorker' in navigator) {

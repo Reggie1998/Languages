@@ -1,13 +1,15 @@
 /* Service worker: keeps the app working offline once it has been opened.
  * Network first (so updates arrive as soon as you're online), cache as the fallback.
  * Bump VERSION to drop old caches. */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = `languagelearn-${VERSION}`;
 const FILES = [
   './',
   'index.html',
   'style.css',
   'app.js',
+  'shared.js',
+  'audio/manifest.json',
   'manifest.webmanifest',
   'icon.svg',
   'icon-192.png',
@@ -40,7 +42,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok) {
+        // only whole responses can be cached (audio may arrive as 206 partial content)
+        if (res.status === 200) {
           const copy = res.clone();
           caches.open(CACHE).then((cache) => cache.put(req, copy));
         }

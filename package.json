@@ -8,6 +8,7 @@
     "start": "node server.js",
     "lan": "node server.js --lan",
     "check": "node scripts/check.js",
-    "build": "node scripts/build-site.js"
+    "build": "node scripts/build-site.js",
+    "audio": "node scripts/make-audio.js"
   }
 }

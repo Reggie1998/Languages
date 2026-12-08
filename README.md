@@ -58,7 +58,35 @@ Audio on phones: Android and iPhone usually have a Portuguese voice; Lithuanian 
 
 ## Audio
 
-Uses your browser's built-in speech voices. **Microsoft Edge** has online "Natural" voices for Lithuanian and both Brazilian and European Portuguese, so it works best there. Without a voice, the 🔊 buttons open the word on [Forvo](https://forvo.com) (native speaker recordings). Pick the Portuguese accent (Brazil / Portugal) in Settings.
+Every 🔊 button tries three things, in order:
+
+1. **Audio files** in `public/audio/`, made once with Azure AI Speech neural voices (see below). They play the same everywhere and work offline.
+2. **The device's own speech voice.** Microsoft Edge has good online "Natural" voices for Lithuanian and both Portuguese accents; phones vary.
+3. **[Forvo](https://forvo.com)**, which has recordings by native speakers.
+
+Pick the Portuguese accent (Brazil / Portugal) and the speed in Settings.
+
+### Making the audio files (one time, free)
+
+The clips are synthetic. Azure's neural text-to-speech creates them; they are not recordings of real people. Voices: `lt-LT-OnaNeural`, `pt-BR-FranciscaNeural` and `pt-PT-RaquelNeural`, set at the top of `scripts/make-audio.js`.
+
+1. In the [Azure portal](https://portal.azure.com), create a **Speech** resource on the **Free F0** tier, which covers 500,000 characters a month. The whole course is about 15,000.
+2. Copy one of its keys and its region (for example `westeurope`).
+3. In PowerShell, in this folder:
+
+   ```powershell
+   $env:AZURE_SPEECH_KEY = "<your key>"; $env:AZURE_SPEECH_REGION = "westeurope"
+   npm run audio -- --dry-run
+   npm run audio
+   ```
+
+The key is read only from the environment; it is never saved. Re-running only makes clips that are missing, so after adding words, run it again. Commit `public/audio/` and push, and the phone app gets the audio too. On the phone, **Settings → Offline audio → Download** saves every clip for use without internet.
+
+### Hear it, type it / Say it
+
+- **Dictation** (Practice, and sometimes in the daily quiz): you hear a word and type how it's spelled. It needs audio files or a device voice.
+- **Record yourself** (on each flashcard): record your attempt, then play the real word and yours one after the other. The recording stays in memory on your device and is never uploaded.
+- **Check my pronunciation** and the **Speaking** practice use the browser's speech recognition to check whether it understood the word. Your voice is sent to the browser maker (Google in Chrome and Edge, Apple in Safari) to be recognised. It doesn't work in Firefox or inside an iPhone home-screen app, and Lithuanian support depends on the browser. Turn it off in Settings. Speaking practice never changes your review schedule.
 
 ## Content
 
