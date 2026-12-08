@@ -24,7 +24,7 @@ When run this way, progress is saved to `data/progress.json` (and mirrored in th
 ## Install on your phone (works offline, no PC needed)
 
 Like the Workout app, this is hosted on GitHub Pages and installed from the browser.
-Every push to `main` checks the content, builds `_site/` and publishes it via
+Every push to `master` checks the content, builds `_site/` and publishes it via
 [.github/workflows/deploy.yml](.github/workflows/deploy.yml). The app is then at `https://<user>.github.io/<repo>/`.
 
 One-time setup: create the repo on GitHub, push, then **Settings → Pages → Source: GitHub Actions**.

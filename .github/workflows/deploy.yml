@@ -1,10 +1,10 @@
-# Checks the content, builds the static app and publishes it to GitHub Pages on every push to main.
+# Checks the content, builds the static app and publishes it to GitHub Pages on every push to master.
 # One-time setup: repo Settings → Pages → Source: "GitHub Actions".
 name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
