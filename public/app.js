@@ -24,6 +24,66 @@ function defaults() {
   };
 }
 
+// ---- progress comes from localStorage, the server (anyone on the Wi-Fi in LAN mode) or a backup file:
+// rebuild it from known fields only, so nothing unexpected can reach the page.
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TASK_IDS = ['lesson', 'task', 'words', 'review', 'quiz'];
+const isDate = (v) => typeof v === 'string' && DATE_RE.test(v);
+const int = (v, min, max, dflt) => (Number.isInteger(v) && v >= min && v <= max ? v : dflt);
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+
+function sanitizeState(raw) {
+  const d = defaults();
+  const out = defaults();
+  if (!isObj(raw)) return out;
+  const st = isObj(raw.settings) ? raw.settings : {};
+  out.settings = {
+    lang: COURSES[st.lang] && Object.prototype.hasOwnProperty.call(COURSES, st.lang) ? st.lang : d.settings.lang,
+    wordsPerDay: int(st.wordsPerDay, 1, 10, d.settings.wordsPerDay),
+    ptVoice: ['pt-BR', 'pt-PT'].includes(st.ptVoice) ? st.ptVoice : d.settings.ptVoice,
+    rate: [0.7, 0.85, 1].includes(st.rate) ? st.rate : d.settings.rate,
+    autoSpeak: typeof st.autoSpeak === 'boolean' ? st.autoSpeak : d.settings.autoSpeak,
+  };
+  const courses = isObj(raw.courses) ? raw.courses : {};
+  for (const c of Object.values(COURSES)) {
+    const src = isObj(courses[c.id]) && Object.prototype.hasOwnProperty.call(courses, c.id) ? courses[c.id] : null;
+    if (!src) continue;
+    const wordSet = new Set(c.words.map((x) => x.w));
+    const lessonSet = new Set(c.lessons.map((l) => l.id));
+    const has = (obj, k) => isObj(obj) && Object.prototype.hasOwnProperty.call(obj, k);
+    const res = { words: {}, lessons: {}, days: {} };
+    for (const w of wordSet) {
+      if (!has(src.words, w) || !isObj(src.words[w])) continue;
+      const r = src.words[w];
+      if (!isDate(r.due) || !isDate(r.added)) continue;
+      res.words[w] = { box: int(r.box, 1, MAX_BOX, 1), due: r.due, added: r.added, right: int(r.right, 0, 1e6, 0), wrong: int(r.wrong, 0, 1e6, 0) };
+      if (isDate(r.last)) res.words[w].last = r.last;
+    }
+    for (const id of lessonSet) if (has(src.lessons, id) && isDate(src.lessons[id])) res.lessons[id] = src.lessons[id];
+    if (isObj(src.days)) {
+      for (const k of Object.keys(src.days)) {
+        const day = src.days[k];
+        if (!isDate(k) || !isObj(day)) continue;
+        const words = (list) => (Array.isArray(list) ? list.filter((w) => typeof w === 'string' && wordSet.has(w)) : []);
+        const nd = {
+          newWords: words(day.newWords),
+          lesson: typeof day.lesson === 'string' && lessonSet.has(day.lesson) ? day.lesson : null,
+          done: {},
+          reviewCount: int(day.reviewCount, 0, 1e5, 0),
+        };
+        for (const t of TASK_IDS) if (isObj(day.done) && day.done[t] === true) nd.done[t] = true;
+        if (day.complete === true) nd.complete = true;
+        const score = int(day.quizScore, 0, 100, null);
+        if (score !== null) nd.quizScore = score;
+        if (Array.isArray(day.extra)) nd.extra = words(day.extra);
+        res.days[k] = nd;
+      }
+    }
+    out.courses[c.id] = res;
+  }
+  return out;
+}
+
 async function loadState() {
   let fromServer = null;
   storage = 'device';
@@ -37,11 +97,7 @@ async function loadState() {
   let local = null;
   try { local = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch { /* ignore */ }
   const base = fromServer && fromServer.version ? fromServer : local && local.version ? local : defaults();
-  const d = defaults();
-  base.settings = Object.assign(d.settings, base.settings || {});
-  base.courses = base.courses || {};
-  if (!COURSES[base.settings.lang]) base.settings.lang = Object.keys(COURSES)[0];
-  state = base;
+  state = sanitizeState(base);
 }
 
 function save() {
@@ -131,6 +187,7 @@ function speakBtn(text) {
   return `<a class="speak" title="No ${esc(course().name)} voice on this computer: hear it on Forvo" href="${url}" target="_blank" rel="noopener">🔊</a>`;
 }
 document.addEventListener('click', (e) => {
+  if (e.target.closest('a[aria-disabled="true"]')) { e.preventDefault(); e.stopPropagation(); return; }
   const b = e.target.closest('[data-say]');
   if (b) { e.preventDefault(); speak(b.dataset.say); }
 });
@@ -340,8 +397,8 @@ function renderToday() {
       day.done.review ? '' : `<a class="btn small" href="#/quiz/review">Start</a>`));
   }
   const quizReady = !day.newWords.length || day.done.words;
-  items.push(row('quiz', '✅', 'Daily quiz', day.done.quiz ? `Passed with ${day.quizScore}%` : quizReady ? `Pass with ${PASS * 100}% or more` : 'Unlocks after you learn today’s words',
-    `<a class="btn ${day.done.quiz ? 'ghost' : ''} small" href="#/quiz/daily" ${quizReady ? '' : 'aria-disabled="true" onclick="return false" style="opacity:.45"'}>${day.done.quiz ? 'Retake' : 'Start'}</a>`));
+  items.push(row('quiz', '✅', 'Daily quiz', day.done.quiz ? `Passed with ${esc(day.quizScore)}%` : quizReady ? `Pass with ${PASS * 100}% or more` : 'Unlocks after you learn today’s words',
+    `<a class="btn ${day.done.quiz ? 'ghost' : ''} small" href="#/quiz/daily" ${quizReady ? '' : 'aria-disabled="true"'}>${day.done.quiz ? 'Retake' : 'Start'}</a>`));
 
   const allDone = dayComplete(day);
   view().innerHTML = `
@@ -351,9 +408,9 @@ function renderToday() {
     <div class="card"><ul class="tasks">${items.join('')}</ul></div>
     ${allDone ? `
       <div class="card celebrate"><div class="big">🎉</div><h3>Today is done!</h3>
-      <div class="muted">Come back tomorrow for the next lesson and ${state.settings.wordsPerDay} new words. Hungry for more?</div>
+      <div class="muted">Come back tomorrow for the next lesson and ${esc(state.settings.wordsPerDay)} new words. Hungry for more?</div>
       <div class="btn-row" style="justify-content:center">
-        <button class="btn ghost" data-act="more">Learn ${state.settings.wordsPerDay} more words</button>
+        <button class="btn ghost" data-act="more">Learn ${esc(state.settings.wordsPerDay)} more words</button>
         <a class="btn ghost" href="#/practice">Practice</a>
       </div></div>` : ''}
     <h2>Your progress</h2>
@@ -656,7 +713,7 @@ function renderWords() {
     .filter(({ rec }) => filter === 'all' || (filter === 'learned' ? rec : filter === 'due' ? rec && rec.due <= t : !rec))
     .filter(({ w }) => !q || strip(w.w).includes(strip(q)) || w.en.toLowerCase().includes(q.toLowerCase()));
   const status = (rec) => !rec ? '<span class="box new">new</span>'
-    : `<span class="box" title="Next review ${rec.due}">box ${rec.box}</span>`;
+    : `<span class="box" title="Next review ${esc(rec.due)}">box ${esc(rec.box)}</span>`;
   view().innerHTML = `
     <h1>${esc(c.name)} words</h1>
     <p class="muted">Ranked by how often they’re used. Learned words climb through review boxes 1→6; each box doubles the gap before the next review.</p>
@@ -687,7 +744,7 @@ function renderPractice() {
   const n = learnedWords().length;
   const lessonsDone = Object.keys(cs().lessons).length;
   const tile = (kind, title, sub, ok = true) => `<div class="card"><h3>${title}</h3><div class="muted small">${sub}</div>
-    <div class="btn-row"><a class="btn small" href="#/quiz/practice-${kind}" ${ok ? '' : 'aria-disabled="true" onclick="return false" style="opacity:.45"'}>Start</a></div></div>`;
+    <div class="btn-row"><a class="btn small" href="#/quiz/practice-${kind}" ${ok ? '' : 'aria-disabled="true"'}>Start</a></div></div>`;
   view().innerHTML = `
     <h1>Practice</h1>
     <p class="muted">Extra rounds on words you’ve already learned (${n}). Practice doesn’t change your review schedule, except that a missed word comes back tomorrow.</p>
@@ -775,9 +832,7 @@ async function importBackup(file) {
   if (!data || data.version !== 1 || typeof data.courses !== 'object') { alert('That file isn’t a languageLearn backup.'); return; }
   const count = (d) => Object.values(d.courses || {}).reduce((n, c) => n + Object.keys(c.words || {}).length, 0);
   if (!confirm(`Replace the progress on this device (${count(state)} words learned) with the backup (${count(data)} words learned)?`)) return;
-  const d = defaults();
-  data.settings = Object.assign(d.settings, data.settings || {});
-  state = data;
+  state = sanitizeState(data);
   save();
   location.hash = '#/today';
 }
