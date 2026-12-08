@@ -6,6 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
+    "lan": "node server.js --lan",
     "check": "node scripts/check.js"
   }
 }

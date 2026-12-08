@@ -4,6 +4,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const ROOT = __dirname;
 const DATA = path.join(ROOT, 'data');
@@ -82,6 +83,25 @@ const server = http.createServer(async (req, res) => {
   return serveFile(res, path.join(ROOT, 'public'), p === '/' ? 'index.html' : p.slice(1));
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+// `npm run lan` (or --lan) also accepts devices on your local network, e.g. your phone on the same Wi-Fi.
+const LAN = process.argv.includes('--lan') || process.env.LAN === '1';
+
+function lanAddresses() {
+  return Object.values(os.networkInterfaces()).flat()
+    .filter((a) => a && a.family === 'IPv4' && !a.internal)
+    .map((a) => a.address);
+}
+
+server.listen(PORT, LAN ? '0.0.0.0' : '127.0.0.1', () => {
   console.log(`languageLearn running at http://localhost:${PORT}`);
+  if (!LAN) return;
+  const ips = lanAddresses();
+  if (!ips.length) {
+    console.log('LAN mode is on, but no network address was found. Is this computer connected to Wi-Fi?');
+    return;
+  }
+  console.log('\nOn your phone (same Wi-Fi), open:');
+  ips.forEach((ip) => console.log(`  http://${ip}:${PORT}`));
+  console.log('\nIf Windows asks about the firewall, allow Node on private networks only.');
+  console.log('Anyone on this network can open the app while it runs in this mode; use it on your home Wi-Fi, not public Wi-Fi.');
 });

@@ -6,6 +6,12 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["server.js"],
       "port": 4321
+    },
+    {
+      "name": "languagelearn-lan",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["server.js", "--lan"],
+      "port": 4321
     }
   ]
 }

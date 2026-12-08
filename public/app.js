@@ -12,6 +12,7 @@ const PASS = 0.7;
 let state = null;
 let saveTimer = null;
 let serverOk = true;
+let savePending = false;
 
 function defaults() {
   return {
@@ -40,10 +41,12 @@ async function loadState() {
 function save() {
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch { /* ignore */ }
   clearTimeout(saveTimer);
+  savePending = true;
   saveTimer = setTimeout(() => {
     fetch('/api/progress', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) })
       .then((r) => { serverOk = r.ok; })
-      .catch(() => { serverOk = false; });
+      .catch(() => { serverOk = false; })
+      .finally(() => { savePending = false; });
   }, 250);
 }
 
@@ -744,6 +747,12 @@ function renderSettings() {
   await loadState();
   window.addEventListener('hashchange', route);
   route();
+  // PC and phone share data/progress.json: pick up the other device's progress when this tab comes back
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible' || savePending || (session && session.kind !== 'done')) return;
+    await loadState();
+    route();
+  });
   // voices often arrive a moment after load; redraw once so 🔊 buttons use them
   if (window.speechSynthesis) speechSynthesis.addEventListener('voiceschanged', () => { if (!session) route(); }, { once: true });
 })();

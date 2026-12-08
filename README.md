@@ -21,6 +21,24 @@ Then open http://localhost:4321. No dependencies to install (plain Node 18+).
 
 Progress is saved to `data/progress.json` (and mirrored in the browser's localStorage).
 
+## On your phone
+
+Start it in LAN mode on the PC:
+
+```
+npm run lan
+```
+
+It prints an address like `http://192.168.1.132:4321`. Open that on your phone while it's on the same Wi-Fi.
+Tip: add it to your home screen from the browser menu so it opens like an app.
+
+- The first time, Windows may ask about the firewall: allow Node on **private networks** only.
+- Phone and PC share the same progress file on the PC, so the streak and words stay in sync.
+  When you switch back to a tab, it reloads the latest progress.
+- The PC has to be on and running `npm run lan`.
+- In LAN mode anyone on the same network can open the app. Fine at home; don't run it on public Wi-Fi.
+- Audio on phones: Android usually has a Portuguese voice, iPhone too; Lithuanian voices are rarer, so 🔊 may open Forvo instead.
+
 ## Audio
 
 Uses your browser's built-in speech voices. **Microsoft Edge** has online "Natural" voices for Lithuanian and both Brazilian and European Portuguese, so it works best there. Without a voice, the 🔊 buttons open the word on [Forvo](https://forvo.com) (native speaker recordings). Pick the Portuguese accent (Brazil / Portugal) in Settings.
