@@ -502,6 +502,25 @@ function applyLook() {
   root.dataset.theme = lk.theme || '';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = dark ? lk.themeColorDark || '#16181b' : lk.themeColor || '#2f6f5e';
+  const btn = document.getElementById('modeBtn');
+  if (btn) {
+    const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.innerHTML = dark ? SUN_ICON : MOON_ICON;
+  }
+}
+const MOON_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="currentColor"/></svg>';
+const SUN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5" fill="currentColor"/>'
+  + [0, 45, 90, 135, 180, 225, 270, 315].map((r) => `<path d="M12 2.5v2.2" transform="rotate(${r} 12 12)"/>`).join('') + '</svg>';
+
+/** The header button flips between light and dark (Settings → Appearance can go back to Auto). */
+function toggleMode() {
+  state.settings.appearance = isDark() ? 'light' : 'dark';
+  save();
+  applyLook();
+  const sel = document.getElementById('appearance');
+  if (sel) sel.value = state.settings.appearance;
 }
 if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', () => { if (state) applyLook(); });
 const ANSWER_CARROTS_PER_DAY = 30;
@@ -1806,6 +1825,7 @@ async function importBackup(file) {
   if (storage === 'device' && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
+  $('#modeBtn').onclick = toggleMode;
   window.addEventListener('hashchange', route);
   route();
   // PC and phone share data/progress.json: pick up the other device's progress when this tab comes back

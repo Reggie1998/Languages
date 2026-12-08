@@ -343,3 +343,27 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 @media (prefers-reduced-motion: reduce) {
   .bunny *, .bunny, .toast, .carrots.bump, .carrot-pop { animation: none !important; }
 }
+
+/* light/dark toggle, top right */
+.mode-btn {
+  flex: 0 0 auto; width: 34px; height: 34px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--ink); cursor: pointer;
+  transition: background .2s, transform .2s;
+}
+.mode-btn:hover { background: var(--accent-soft); color: var(--accent); }
+.mode-btn:active { transform: rotate(-20deg) scale(.92); }
+.mode-btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.mode-btn svg { width: 18px; height: 18px; }
+@media (max-width: 640px) { .mode-btn { width: 30px; height: 30px; } .mode-btn svg { width: 16px; height: 16px; } }
+@media (max-width: 640px) {
+  /* row 1: brand, languages, toggle (top right) · row 2: scrollable menu, streak, carrots */
+  .top { row-gap: 0; column-gap: 8px; }
+  .brand { font-size: 16px; }
+  .langs { gap: 4px; }
+  .lang-btn { padding: 3px 9px; font-size: 13px; }
+  .mode-btn { width: 28px; height: 28px; }
+  .top::after { content: ''; order: 3; flex-basis: 100%; height: 6px; }
+  .mode-btn { order: 2; margin-left: auto; }
+  .nav { order: 4; flex: 1 1 0; min-width: 0; width: auto; margin: 0 0 0 -12px; }
+  .streak, .carrots { order: 5; margin-left: 0; padding-bottom: 6px; font-size: 13px; }
+}
