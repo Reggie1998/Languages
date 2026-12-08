@@ -105,6 +105,7 @@ The key is read only from the environment; it is never saved. Re-running only ma
 
 ### Hear it, type it / Say it
 
+- **Fill in the blank** (Practice, daily quiz and reviews): type the word missing from an example sentence, often in another form (`Einu į ___.` → `darbą`). If you get it wrong, your answer and the correct one are shown letter by letter, with the wrong, missing and extra letters marked. Missing accents still count as right, with a note. Being one letter off still counts as wrong, but you're told it was close.
 - **Dictation** (Practice, and sometimes in the daily quiz): you hear a word and type how it's spelled. It needs audio files or a device voice.
 - **Record yourself** (on each flashcard): record your attempt, then play the real word and yours one after the other. The recording stays in memory on your device and is never uploaded.
 - **Check my pronunciation** and the **Speaking** practice use the browser's speech recognition to check whether it understood the word. Your voice is sent to the browser maker (Google in Chrome and Edge, Apple in Safari) to be recognised. It doesn't work in Firefox or inside an iPhone home-screen app, and Lithuanian support depends on the browser. Turn it off in Settings. Speaking practice never changes your review schedule.

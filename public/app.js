@@ -493,10 +493,93 @@ function options(word, field) {
 }
 
 /** Build one question about a word. type: toEn | fromEn | type | listen | dictation | sentence | speak */
+// ---------------------------------------------------------------- fill in the blank
+
+/**
+ * Where a word appears in its own example sentence: the exact form ("ir" in "Tu ir aš.") or an
+ * inflected form sharing its stem ("laišką" for "laiškas"). Forms that look too different
+ * ("esu" for "būti") aren't found, and those words get no fill-in-the-blank question.
+ * Returns { before, answer, after, exact } or null.
+ */
+const clozeCache = new Map();
+function clozeOf(word) {
+  if (!word || !word.ex) return null;
+  const cacheKey = `${course().id}|${word.w}`;
+  if (clozeCache.has(cacheKey)) return clozeCache.get(cacheKey);
+  const ex = word.ex.normalize('NFC');
+  const base = word.w.normalize('NFC').toLowerCase();
+  let hit = null;
+  if (base.includes(' ')) {
+    const i = ex.toLowerCase().indexOf(base);
+    if (i >= 0) hit = { start: i, end: i + base.length, exact: true };
+  } else {
+    const tokens = [...ex.matchAll(/\p{L}+/gu)];
+    let t = tokens.find((m) => m[0].toLowerCase() === base);
+    const exact = !!t;
+    if (!t && base.length > 3) {
+      const stem = strip(base).slice(0, Math.max(3, base.length - 3));
+      t = tokens.find((m) => strip(m[0]).startsWith(stem));
+    }
+    if (t) hit = { start: t.index, end: t.index + t[0].length, exact };
+  }
+  const res = hit ? { before: ex.slice(0, hit.start), answer: ex.slice(hit.start, hit.end), after: ex.slice(hit.end), exact: hit.exact } : null;
+  clozeCache.set(cacheKey, res);
+  return res;
+}
+const hasCloze = (w) => !!clozeOf(wordByKey(w));
+
+// ---------------------------------------------------------------- letter-by-letter feedback
+
+const TYPE_PUNCT = /[.,!?¿¡;:"'„“”«»()]/g;
+const foldChar = (c) => c.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+
+/** Line up what was typed with the answer (case and punctuation ignored, accents told apart). */
+function letterDiff(given, target) {
+  const clean = (s) => Array.from(String(s).normalize('NFC').replace(TYPE_PUNCT, '').replace(/\s+/g, ' ').trim());
+  const a = clean(given); const b = clean(target);
+  const n = a.length; const m = b.length;
+  const d = Array.from({ length: n + 1 }, (_, i) => { const row = new Array(m + 1).fill(0); row[0] = i; return row; });
+  for (let j = 0; j <= m; j++) d[0][j] = j;
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const cost = foldChar(a[i - 1]) === foldChar(b[j - 1]) ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+    }
+  }
+  const ops = [];
+  let i = n; let j = m;
+  while (i > 0 || j > 0) {
+    const cost = i > 0 && j > 0 && foldChar(a[i - 1]) === foldChar(b[j - 1]) ? 0 : 1;
+    if (i > 0 && j > 0 && d[i][j] === d[i - 1][j - 1] + cost) {
+      ops.push({ g: a[i - 1], t: b[j - 1], type: cost ? 'sub' : a[i - 1].toLowerCase() === b[j - 1].toLowerCase() ? 'ok' : 'accent' });
+      i--; j--;
+    } else if (i > 0 && d[i][j] === d[i - 1][j] + 1) {
+      ops.push({ g: a[i - 1], type: 'extra' }); i--;
+    } else {
+      ops.push({ t: b[j - 1], type: 'missing' }); j--;
+    }
+  }
+  return { ops: ops.reverse(), distance: d[n][m], length: m };
+}
+
+/** "You wrote / Correct" with the wrong, missing and extra letters marked. Empty if the answers are too different to compare usefully. */
+function diffHtml(diff) {
+  if (diff.distance > Math.max(3, Math.ceil(diff.length / 2))) return '';
+  const yours = diff.ops.map((o) => (o.type === 'missing' ? '<span class="d-missing">_</span>' : `<span class="d-${o.type}">${esc(o.g)}</span>`)).join('');
+  const right = diff.ops.filter((o) => o.type !== 'extra').map((o) => `<span class="d-${o.type}">${esc(o.t)}</span>`).join('');
+  return `<div class="diff"><div class="diff-row"><span class="muted small">You wrote</span><span class="diff-letters yours">${yours}</span></div>
+    <div class="diff-row"><span class="muted small">Correct</span><span class="diff-letters right">${right}</span></div></div>`;
+}
+
 function wordQuestion(w, type) {
   const word = wordByKey(w);
   const L = course().name;
   switch (type) {
+    case 'cloze': {
+      const z = clozeOf(word);
+      if (!z) return wordQuestion(w, 'type');
+      return { kind: 'type', cloze: z, word: w, prompt: 'Fill in the missing word', sub: word.exEn, hint: z.exact ? '' : `a form of “${word.w}”`, answer: z.answer, accept: [z.answer, ...(z.exact ? word.alt || [] : [])] };
+    }
     case 'toEn':
       return { kind: 'mc', word: w, prompt: `What does this mean?`, big: word.w, say: word.w, options: options(word, 'en'), answer: word.en };
     case 'fromEn':
@@ -525,7 +608,7 @@ function reviewType(w) {
   if (box <= 1) return pick(['toEn', 'fromEn'], 1)[0];
   const audio = canSay(w);
   if (box === 2) return pick(['fromEn', 'sentence', audio ? 'listen' : 'toEn'], 1)[0];
-  return pick(['type', 'type', 'fromEn', 'sentence', audio ? 'dictation' : 'type'], 1)[0];
+  return pick(['type', hasCloze(w) ? 'cloze' : 'type', 'fromEn', 'sentence', audio ? 'dictation' : 'type'], 1)[0];
 }
 
 // ---------------------------------------------------------------- rendering: shell
@@ -707,7 +790,7 @@ function startQuizRoute(kind) {
     title = 'Daily quiz';
     const fresh = day.newWords.filter((w) => s.words[w]);
     fresh.forEach((w) => {
-      const [a, b] = pick(['toEn', 'fromEn', 'type', 'sentence', ...(canSay(w) ? ['listen', 'dictation'] : [])], 2);
+      const [a, b] = pick(['toEn', 'fromEn', 'type', 'sentence', ...(hasCloze(w) ? ['cloze'] : []), ...(canSay(w) ? ['listen', 'dictation'] : [])], 2);
       qs.push(wordQuestion(w, a), wordQuestion(w, b));
     });
     const lesson = day.lesson && course().lessons.find((l) => l.id === day.lesson);
@@ -734,9 +817,10 @@ function startQuizRoute(kind) {
       const done = course().lessons.filter((l) => s.lessons[l.id]);
       qs = pick(done.flatMap(lessonQuestions), 10);
     } else {
-      title = { mixed: 'Mixed practice', type: 'Typing drill', listen: 'Listening drill', dictation: 'Dictation', speak: 'Speaking', sentence: 'Sentence practice' }[mode] || 'Practice';
-      const types = { mixed: ['toEn', 'fromEn', 'type', 'sentence'], type: ['type'], listen: ['listen'], dictation: ['dictation'], speak: ['speak'], sentence: ['sentence'] }[mode] || ['toEn'];
-      const pool = ['listen', 'dictation'].includes(mode) ? learned.filter((w) => canSay(w)) : learned;
+      title = { mixed: 'Mixed practice', type: 'Typing drill', cloze: 'Fill in the blank', listen: 'Listening drill', dictation: 'Dictation', speak: 'Speaking', sentence: 'Sentence practice' }[mode] || 'Practice';
+      const types = { mixed: ['toEn', 'fromEn', 'type', 'sentence', 'cloze'], type: ['type'], cloze: ['cloze'], listen: ['listen'], dictation: ['dictation'], speak: ['speak'], sentence: ['sentence'] }[mode] || ['toEn'];
+      const pool = ['listen', 'dictation'].includes(mode) ? learned.filter((w) => canSay(w))
+        : mode === 'cloze' ? learned.filter(hasCloze) : learned;
       qs = pick(pool, 10).map((w) => wordQuestion(w, pick(types, 1)[0]));
     }
     if (!qs.length) { view().innerHTML = `<div class="card">Learn some words (or finish a lesson) first, then come back. <a href="#/today">Back to today</a></div>`; return; }
@@ -751,7 +835,10 @@ function renderQuestion() {
   const c = course();
   const head = `<div class="muted"><a href="#/today">← Today</a> · ${esc(session.title)} · ${session.i + 1} / ${session.qs.length}</div>
     <div class="bar" style="margin:8px 0 0"><i style="width:${(session.i / session.qs.length) * 100}%"></i></div>`;
-  const big = `<div class="q-big" style="${q.small ? 'font-size:22px' : ''}">${q.big === '🔊' ? `<button class="btn" data-say="${esc(q.say)}">🔊 Play again</button>` : esc(q.big)} ${q.say && q.big !== '🔊' ? speakBtn(q.say) : ''}</div>`;
+  const big = q.cloze
+    ? `<div class="q-big cloze">${esc(q.cloze.before)}<span class="blank">${' '.repeat(6)}</span>${esc(q.cloze.after)}</div>`
+      + `<div class="muted" style="margin:-8px 0 6px">${esc(q.sub)}</div>${q.hint ? `<div class="small muted" style="margin-bottom:12px">Hint: ${esc(q.hint)}</div>` : ''}`
+    : `<div class="q-big" style="${q.small ? 'font-size:22px' : ''}">${q.big === '🔊' ? `<button class="btn" data-say="${esc(q.say)}">🔊 Play again</button>` : esc(q.big)} ${q.say && q.big !== '🔊' ? speakBtn(q.say) : ''}</div>`;
   let body;
   if (q.kind === 'mc') {
     body = `<div class="options">${q.options.map((o, k) => `<button class="option" data-opt="${k}">${k + 1}. ${esc(o)}</button>`).join('')}</div>`;
@@ -760,7 +847,7 @@ function renderQuestion() {
       <div class="btn-row"><button class="btn" data-act="listen">🎙 Tap and say it</button><button class="btn ghost" data-act="skip">Skip</button></div>
       <div class="voice-out small" id="speakOut"></div>`;
   } else {
-    body = `<form class="type-row" id="typeForm" autocomplete="off"><input id="typeIn" placeholder="Type in ${esc(c.name)}…" spellcheck="false" autocapitalize="off"><button class="btn">Check</button></form>
+    body = `<form class="type-row" id="typeForm" autocomplete="off"><input id="typeIn" placeholder="${q.cloze ? 'Type the missing word…' : `Type in ${esc(c.name)}…`}" spellcheck="false" autocapitalize="off"><button class="btn">Check</button></form>
       <div class="keys">${c.letters.map((l) => `<button type="button" data-key="${l}">${l}</button>`).join('')}</div>`;
   }
   view().innerHTML = `${head}<div class="card"><div class="q-prompt">${esc(q.prompt)}</div>${big}${body}<div id="fb"></div></div>`;
@@ -807,7 +894,7 @@ document.addEventListener('keydown', onQuizKey);
 function answer(given, btn) {
   const q = session.qs[session.i];
   session.answered = true;
-  let ok; let accentNote = '';
+  let ok; let accentNote = ''; let typedDiff = '';
   if (q.kind === 'mc') {
     ok = given === q.answer;
     document.querySelectorAll('[data-opt]').forEach((b) => {
@@ -823,6 +910,14 @@ function answer(given, btn) {
     const g = norm(given);
     ok = q.accept.some((a) => norm(a) === g);
     if (!ok && q.accept.some((a) => strip(a) === strip(given))) { ok = true; accentNote = `Almost perfect: mind the accents, it’s <b>${esc(q.answer)}</b>.`; }
+    if (!ok || accentNote) {
+      // compare with the accepted form closest to what was typed
+      const diff = q.accept.map((a) => letterDiff(given, a)).sort((x, y) => x.distance - y.distance)[0];
+      typedDiff = diffHtml(diff);
+      if (!ok && diff.distance === 1 && diff.length >= 4) {
+        accentNote = q.cloze && !q.cloze.exact ? 'So close: check the ending, the word changes its form in this sentence.' : 'So close: just one letter off.';
+      }
+    }
     $('#typeIn').disabled = true;
   }
   if (ok) session.right++; else session.mistakes.push(q);
@@ -833,17 +928,22 @@ function answer(given, btn) {
     save();
   }
   const word = q.word ? wordByKey(q.word) : null;
-  const detail = word
+  const detail = word && q.cloze
+    ? `<div class="cloze-done">${esc(q.cloze.before)}<b>${esc(q.cloze.answer)}</b>${esc(q.cloze.after)} ${speakBtn(word.ex)}</div>
+       <div class="small muted">${esc(word.exEn)}</div>
+       <div class="small" style="margin-top:6px"><b>${esc(word.w)}</b> = ${esc(word.en)}${q.cloze.exact ? '' : ` · here: <b>${esc(q.cloze.answer)}</b>`}</div>`
+    : word
     ? `<div><b>${esc(word.w)}</b> ${speakBtn(word.w)} = ${esc(word.en)}</div>${word.ex ? `<div class="small" style="margin-top:4px">${esc(word.ex)} — <span class="muted">${esc(word.exEn)}</span></div>` : ''}`
     : q.why ? `<div class="small">${q.why}</div>` : '';
   $('#fb').innerHTML = `<div class="feedback ${ok ? 'good' : 'bad'}">
-      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b> ${!ok && q.kind === 'type' ? `You wrote “${esc(given)}”.` : ''} ${q.kind === 'speak' && given.heard[0] ? `Heard “${esc(given.heard[0])}”.` : ''} ${accentNote}</div>
+      <div><b>${ok ? 'Correct!' : 'Not quite.'}</b> ${!ok && q.kind === 'type' && !typedDiff ? `You wrote “${esc(given)}”.` : ''} ${q.kind === 'speak' && given.heard[0] ? `Heard “${esc(given.heard[0])}”.` : ''} ${accentNote}</div>
+      ${typedDiff}
       ${!ok && !word ? `<div>Answer: <b>${esc(q.answer)}</b></div>` : ''}
       ${detail}
     </div>
     ${q.kind === 'speak' && word ? voiceTools(word.w, q.accept).replace('🗣 Check my pronunciation', '🗣 Check again') : ''}
     <div class="btn-row"><button class="btn" data-act="next">${session.i < session.qs.length - 1 ? 'Next' : 'See result'} ⏎</button></div>`;
-  if (word && (q.sayAnswer || q.kind === 'type' || (q.kind === 'speak' && !ok))) speak(word.w);
+  if (word && (q.sayAnswer || q.kind === 'type' || (q.kind === 'speak' && !ok))) speak(q.cloze ? word.ex : word.w);
 }
 
 function nextQuestion() {
@@ -984,6 +1084,7 @@ function renderPractice() {
     <p class="muted">Extra rounds on words you’ve already learned (${n}). Practice doesn’t change your review schedule, except that a missed word comes back tomorrow.</p>
     ${tile('mixed', '🎲 Mixed round', '10 questions in both directions, plus sentences.', n > 0)}
     ${tile('type', '⌨️ Typing drill', 'See the English, type the word. The hardest and the best for memory.', n > 0)}
+    ${tile('cloze', '🧩 Fill in the blank', 'Complete an example sentence with the missing word, often in a different form.', learnedWords().some(hasCloze))}
     ${tile('sentence', '💬 Sentences', 'Read a full example sentence and pick its meaning.', n > 0)}
     ${tile('listen', '🎧 Listening', listenOk ? 'Hear a word, pick it from four.' : `Needs ${esc(course().name)} audio (see Settings).`, n > 0 && listenOk)}
     ${tile('dictation', '✍️ Dictation', listenOk ? 'Hear a word and type how it’s spelled.' : `Needs ${esc(course().name)} audio (see Settings).`, n > 0 && listenOk)}
