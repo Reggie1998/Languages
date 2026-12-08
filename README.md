@@ -19,9 +19,26 @@ npm start
 
 Then open http://localhost:4321. No dependencies to install (plain Node 18+).
 
-Progress is saved to `data/progress.json` (and mirrored in the browser's localStorage).
+When run this way, progress is saved to `data/progress.json` (and mirrored in the browser's localStorage).
 
-## On your phone
+## Install on your phone (works offline, no PC needed)
+
+Like the Workout app, this is hosted on GitHub Pages and installed from the browser.
+Every push to `main` checks the content, builds `_site/` and publishes it via
+[.github/workflows/deploy.yml](.github/workflows/deploy.yml). The app is then at `https://<user>.github.io/<repo>/`.
+
+One-time setup: create the repo on GitHub, push, then **Settings → Pages → Source: GitHub Actions**.
+(A free account needs a public repo for Pages. Only the code and lessons are in the repo; your progress never is.)
+
+To install, open that URL on the phone. iPhone: Safari → Share → **Add to Home Screen**.
+Android: Chrome → ⋮ → **Install app**. After the first visit it works offline.
+
+- The installed app keeps progress **on the phone only**. Use **Settings → Backup → Export / Import**
+  to keep a backup or move progress between the phone and the PC.
+- Updates arrive automatically the next time the app is opened online.
+- Check the static build locally with `npm run build` (writes `_site/`).
+
+## Phone over home Wi-Fi (shares progress with the PC)
 
 Start it in LAN mode on the PC:
 
@@ -30,14 +47,14 @@ npm run lan
 ```
 
 It prints an address like `http://192.168.1.132:4321`. Open that on your phone while it's on the same Wi-Fi.
-Tip: add it to your home screen from the browser menu so it opens like an app.
 
 - The first time, Windows may ask about the firewall: allow Node on **private networks** only.
 - Phone and PC share the same progress file on the PC, so the streak and words stay in sync.
   When you switch back to a tab, it reloads the latest progress.
 - The PC has to be on and running `npm run lan`.
 - In LAN mode anyone on the same network can open the app. Fine at home; don't run it on public Wi-Fi.
-- Audio on phones: Android usually has a Portuguese voice, iPhone too; Lithuanian voices are rarer, so 🔊 may open Forvo instead.
+
+Audio on phones: Android and iPhone usually have a Portuguese voice; Lithuanian voices are rarer, so 🔊 may open Forvo instead.
 
 ## Audio
 

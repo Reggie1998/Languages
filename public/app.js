@@ -11,8 +11,10 @@ const PASS = 0.7;
 
 let state = null;
 let saveTimer = null;
-let serverOk = true;
 let savePending = false;
+// 'pc': saved by the local server to data/progress.json (npm start / npm run lan)
+// 'device': no server (installed from GitHub Pages, or server off): saved in this browser only
+let storage = 'device';
 
 function defaults() {
   return {
@@ -24,10 +26,14 @@ function defaults() {
 
 async function loadState() {
   let fromServer = null;
+  storage = 'device';
   try {
-    const r = await fetch('/api/progress', { cache: 'no-store' });
-    if (r.ok) fromServer = await r.json();
-  } catch { serverOk = false; }
+    const r = await fetch('api/progress', { cache: 'no-store' });
+    if (r.ok && (r.headers.get('content-type') || '').includes('application/json')) {
+      fromServer = await r.json();
+      storage = 'pc';
+    }
+  } catch { /* no server: keep everything on this device */ }
   let local = null;
   try { local = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch { /* ignore */ }
   const base = fromServer && fromServer.version ? fromServer : local && local.version ? local : defaults();
@@ -40,12 +46,12 @@ async function loadState() {
 
 function save() {
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+  if (storage !== 'pc') return;
   clearTimeout(saveTimer);
   savePending = true;
   saveTimer = setTimeout(() => {
-    fetch('/api/progress', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) })
-      .then((r) => { serverOk = r.ok; })
-      .catch(() => { serverOk = false; })
+    fetch('api/progress', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) })
+      .catch(() => { /* the copy in localStorage is kept either way */ })
       .finally(() => { savePending = false; });
   }, 250);
 }
@@ -341,7 +347,6 @@ function renderToday() {
   view().innerHTML = `
     <h1>${esc(c.name)} · Day ${dayNo}</h1>
     <div class="muted">${prettyDate(t)} · ${doneCount}/${tasks.length} tasks done</div>
-    ${serverOk ? '' : `<div class="banner small">The local server isn’t reachable, so progress is only saved in this browser. Start it with <code>npm start</code>.</div>`}
     <div class="card tip"><div class="label">Tip of the day</div><div>${tip}</div></div>
     <div class="card"><ul class="tasks">${items.join('')}</ul></div>
     ${allDone ? `
@@ -728,11 +733,20 @@ function renderSettings() {
       <div class="field"><div><b>Reset ${esc(c.name)} progress</b><div class="muted small">Forgets learned words, lessons and streak for this language only.</div></div>
         <button class="btn ghost small" id="reset">Reset</button></div>
     </div>
-    <p class="muted small">Progress is saved to <code>data/progress.json</code> in the project folder ${serverOk ? '' : '(server not reachable: saving in this browser for now)'}.</p>`;
+    <div class="card">
+      <div class="field"><div><b>Backup</b><div class="muted small">${storage === 'pc'
+        ? 'Progress is saved on your PC in <code>data/progress.json</code>.'
+        : 'Progress is saved on this device only. Export a backup now and then, or to move your progress to another device.'}</div></div>
+        <div class="btn-row" style="margin:0"><button class="btn ghost small" id="export">Export</button><button class="btn ghost small" id="import">Import</button></div></div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
+    </div>`;
   $('#wpd').onchange = (e) => { st.wordsPerDay = Number(e.target.value); save(); };
   $('#ptv').onchange = (e) => { st.ptVoice = e.target.value; save(); renderSettings(); };
   $('#rate').onchange = (e) => { st.rate = Number(e.target.value); save(); };
   $('#auto').onchange = (e) => { st.autoSpeak = e.target.checked; save(); };
+  $('#export').onclick = exportBackup;
+  $('#import').onclick = () => $('#importFile').click();
+  $('#importFile').onchange = (e) => importBackup(e.target.files[0]);
   $('#reset').onclick = () => {
     if (!confirm(`Reset all ${c.name} progress? This can’t be undone.`)) return;
     delete state.courses[c.id];
@@ -741,10 +755,42 @@ function renderSettings() {
   };
 }
 
+// ---------------------------------------------------------------- backup
+
+function exportBackup() {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `languageLearn-backup-${today()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function importBackup(file) {
+  if (!file) return;
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { alert('That file isn’t a languageLearn backup (not valid JSON).'); return; }
+  if (!data || data.version !== 1 || typeof data.courses !== 'object') { alert('That file isn’t a languageLearn backup.'); return; }
+  const count = (d) => Object.values(d.courses || {}).reduce((n, c) => n + Object.keys(c.words || {}).length, 0);
+  if (!confirm(`Replace the progress on this device (${count(state)} words learned) with the backup (${count(data)} words learned)?`)) return;
+  const d = defaults();
+  data.settings = Object.assign(d.settings, data.settings || {});
+  state = data;
+  save();
+  location.hash = '#/today';
+}
+
 // ---------------------------------------------------------------- boot
 
 (async function boot() {
   await loadState();
+  if (storage === 'device' && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  // offline support only for the installed (hosted) app; the local server always serves fresh files
+  if (storage === 'device' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
   window.addEventListener('hashchange', route);
   route();
   // PC and phone share data/progress.json: pick up the other device's progress when this tab comes back
