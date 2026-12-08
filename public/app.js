@@ -19,7 +19,7 @@ let storage = 'device';
 function defaults() {
   return {
     version: 1,
-    settings: { lang: 'lt', wordsPerDay: 3, ptVoice: 'pt-BR', rate: 0.85, autoSpeak: true, speechCheck: true },
+    settings: { lang: 'lt', wordsPerDay: 3, ptVoice: 'pt-BR', rate: 0.85, autoSpeak: true, speechCheck: true, appearance: 'auto' },
     courses: {},
   };
 }
@@ -44,6 +44,7 @@ function sanitizeState(raw) {
     rate: [0.7, 0.85, 1].includes(st.rate) ? st.rate : d.settings.rate,
     autoSpeak: typeof st.autoSpeak === 'boolean' ? st.autoSpeak : d.settings.autoSpeak,
     speechCheck: typeof st.speechCheck === 'boolean' ? st.speechCheck : d.settings.speechCheck,
+    appearance: ['auto', 'light', 'dark'].includes(st.appearance) ? st.appearance : d.settings.appearance,
   };
   const courses = isObj(raw.courses) ? raw.courses : {};
   for (const c of Object.values(COURSES)) {
@@ -484,8 +485,25 @@ function streak() {
 // (1 per right answer, up to 30 a day; 3 per daily task; a bonus for finishing the day
 // and for streaks) and can be fed to the bunny, up to 5 a day. Tapping her gives her a pat.
 
-const COURSE_LOOK = { lt: { theme: 'pink', themeColor: '#fcefea', bunny: true } };
+const COURSE_LOOK = { lt: { theme: 'pink', themeColor: '#fcefea', themeColorDark: '#1d1418', bunny: true } };
 const look = () => COURSE_LOOK[state.settings.lang] || {};
+
+// Light or dark: Settings → Appearance, where "auto" follows the device.
+const darkQuery = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+function isDark() {
+  const a = state && state.settings ? state.settings.appearance : 'auto';
+  return a === 'dark' || (a !== 'light' && !!(darkQuery && darkQuery.matches));
+}
+function applyLook() {
+  const root = document.documentElement;
+  const dark = isDark();
+  const lk = state ? look() : {};
+  root.dataset.mode = dark ? 'dark' : 'light';
+  root.dataset.theme = lk.theme || '';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = dark ? lk.themeColorDark || '#16181b' : lk.themeColor || '#2f6f5e';
+}
+if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', () => { if (state) applyLook(); });
 const ANSWER_CARROTS_PER_DAY = 30;
 const FEEDS_PER_DAY = 5;
 const STREAK_MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 365];
@@ -793,10 +811,7 @@ function renderLangs() {
 }
 function renderHeader(r) {
   renderLangs();
-  const lk = look();
-  document.documentElement.dataset.theme = lk.theme || '';
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = lk.themeColor || '#2f6f5e';
+  applyLook();
   renderCarrots();
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
   const n = streak();
@@ -1683,6 +1698,8 @@ function renderSettings() {
         <select id="ptv"><option value="pt-BR" ${st.ptVoice === 'pt-BR' ? 'selected' : ''}>Brazilian (pt-BR)</option><option value="pt-PT" ${st.ptVoice === 'pt-PT' ? 'selected' : ''}>European (pt-PT)</option></select></div>
       <div class="field"><div><b>Speech speed</b></div>
         <select id="rate">${[[0.7, 'Slow'], [0.85, 'Relaxed'], [1, 'Normal']].map(([r, l]) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field"><div><b>Appearance</b><div class="muted small">Auto follows your device’s light or dark mode.</div></div>
+        <select id="appearance">${[['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${st.appearance === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="field"><div><b>Play words automatically</b><div class="muted small">On flashcards.</div></div>
         <input type="checkbox" id="auto" ${st.autoSpeak ? 'checked' : ''}></div>
       <div class="field"><div><b>Audio for ${esc(c.name)}</b><div class="muted small">${audioText}</div></div>
@@ -1713,6 +1730,7 @@ function renderSettings() {
   $('#ptv').onchange = (e) => { st.ptVoice = e.target.value; save(); renderSettings(); };
   $('#rate').onchange = (e) => { st.rate = Number(e.target.value); save(); };
   $('#auto').onchange = (e) => { st.autoSpeak = e.target.checked; save(); };
+  $('#appearance').onchange = (e) => { st.appearance = e.target.value; save(); applyLook(); };
   $('#speechCheck').onchange = (e) => { st.speechCheck = e.target.checked; save(); };
   if ($('#dlAudio')) $('#dlAudio').onclick = downloadAudio;
   $('#export').onclick = exportBackup;
@@ -1780,6 +1798,8 @@ async function importBackup(file) {
 // ---------------------------------------------------------------- boot
 
 (async function boot() {
+  // show the last used language's look right away (the server copy, if any, arrives a moment later)
+  try { state = sanitizeState(JSON.parse(localStorage.getItem(LS_KEY) || 'null')); applyLook(); } catch { /* defaults */ }
   await Promise.all([loadState(), loadAudioManifest()]);
   if (storage === 'device' && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   // offline support only for the installed (hosted) app; the local server always serves fresh files

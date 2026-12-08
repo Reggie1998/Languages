@@ -13,15 +13,30 @@
   --good-soft: #e8f5e9;
   --radius: 12px;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04);
+  --on-accent: #fff; --on-good: #fff; --on-bad: #fff;
+  --heart: #e0587f;
+  --toast-shadow: 0 8px 30px rgba(74, 42, 54, .18);
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   color: var(--ink);
   background: var(--bg);
 }
+/* dark: chosen in Settings (data-mode, set by app.js), or the device setting until the app has loaded */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --bg: #16181b; --panel: #1f2226; --ink: #e8e6e1; --muted: #9aa0a8; --line: #30343a;
+    --accent: #6cc3a8; --accent-soft: #1d332d; --warn: #e0a060; --bad: #ef7a70; --bad-soft: #3a2220;
+    --good: #7bd389; --good-soft: #1f3322;
+    --on-accent: #0c241d; --on-good: #0f2a17; --on-bad: #2b0f1c;
+    --toast-shadow: 0 8px 30px rgba(0, 0, 0, .5);
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-mode]) {
+    color-scheme: dark;
     --bg: #16181b; --panel: #1f2226; --ink: #e8e6e1; --muted: #9aa0a8; --line: #30343a;
     --accent: #6cc3a8; --accent-soft: #1d332d; --warn: #e0a060; --bad: #ef7a70; --bad-soft: #3a2220;
     --good: #7bd389; --good-soft: #1f3322;
+    --on-accent: #0c241d; --on-good: #0f2a17; --on-bad: #2b0f1c;
+    --toast-shadow: 0 8px 30px rgba(0, 0, 0, .5);
   }
 }
 * { box-sizing: border-box; }
@@ -41,7 +56,7 @@ button { font: inherit; }
   border: 1px solid var(--line); background: transparent; color: var(--ink);
   padding: 4px 12px; border-radius: 999px; cursor: pointer;
 }
-.lang-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.lang-btn.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .nav { display: flex; gap: 4px; flex-wrap: wrap; }
 .nav a { text-decoration: none; color: var(--muted); padding: 6px 10px; border-radius: 8px; }
 .nav a.active, .nav a:hover { color: var(--ink); background: var(--bg); }
@@ -63,7 +78,7 @@ h3 { font-size: 16px; margin: 0 0 6px; }
 
 .btn {
   display: inline-flex; align-items: center; gap: 6px;
-  border: 1px solid var(--accent); background: var(--accent); color: #fff;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent);
   padding: 8px 16px; border-radius: 9px; cursor: pointer; text-decoration: none; font-weight: 600;
 }
 .btn:hover { filter: brightness(1.07); }
@@ -83,7 +98,7 @@ h3 { font-size: 16px; margin: 0 0 6px; }
   width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--line);
   display: grid; place-items: center; font-size: 15px; color: transparent;
 }
-.task.done .check { background: var(--good); border-color: var(--good); color: #fff; }
+.task.done .check { background: var(--good); border-color: var(--good); color: var(--on-good); }
 .task.done .task-title { color: var(--muted); }
 .task-title { font-weight: 600; }
 .task-sub { font-size: 14px; color: var(--muted); }
@@ -141,7 +156,7 @@ a.speak { display: inline-grid; place-items: center; text-decoration: none; }
 .voice-tools { margin-top: 16px; }
 .voice-tools .btn-row { margin-top: 0; }
 .voice-out { margin-top: 10px; min-height: 1.4em; text-align: center; }
-.btn.recording { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn.recording { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
 .good-text { color: var(--good); font-weight: 600; }
 .bad-text { color: var(--bad); font-weight: 600; }
 
@@ -230,14 +245,14 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .diff-row .muted { min-width: 5.5em; }
 .diff-letters { font-family: ui-monospace, Consolas, monospace; font-size: 20px; letter-spacing: 2px; white-space: pre; }
 .diff-letters span { border-radius: 3px; }
-.yours .d-sub, .yours .d-extra, .yours .d-missing { background: var(--bad); color: #fff; }
+.yours .d-sub, .yours .d-extra, .yours .d-missing { background: var(--bad); color: var(--on-bad); }
 .yours .d-extra { text-decoration: line-through; }
-.right .d-sub, .right .d-missing { background: var(--good); color: #fff; }
+.right .d-sub, .right .d-missing { background: var(--good); color: var(--on-good); }
 .d-accent { text-decoration: underline wavy var(--warn); text-underline-offset: 4px; }
 @media (max-width: 640px) { .q-big.cloze { font-size: 20px; } .diff-letters { font-size: 18px; } }
 
 /* ---------------------------------------------------------------- creamy pink theme (Lithuanian)
-   Always light, also when the device is in dark mode. */
+   Light cream by default; a dark rose version follows below. */
 :root[data-theme="pink"] {
   color-scheme: light;
   --bg: #fcefea; --panel: #fffaf7; --ink: #4a2a36; --muted: #8a6470; --line: #f2d8d8;
@@ -247,6 +262,22 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
   background: var(--bg);
 }
 :root[data-theme="pink"] body { background: radial-gradient(circle at 15% 0%, #fde3e3 0, transparent 40%), var(--bg); background-attachment: fixed; }
+/* dark rose: deep plum background, rose accents; the bunny keeps her white fur and gets a soft glow */
+:root[data-theme="pink"][data-mode="dark"] {
+  color-scheme: dark;
+  --bg: #1d1418; --panel: #2a1c23; --ink: #f7e4ea; --muted: #c9a2b0; --line: #45303a;
+  --accent: #f28fb4; --accent-soft: #4b2535; --warn: #ffad66; --bad: #ff8f87; --bad-soft: #4a2226;
+  --good: #8fdca0; --good-soft: #1f3526;
+  --on-accent: #2b0f1c; --on-good: #0f2a17; --on-bad: #2b0f1c;
+  --heart: #ff8fb3;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 4px 16px rgba(0, 0, 0, .25);
+  --toast-shadow: 0 10px 34px rgba(0, 0, 0, .55), 0 0 0 1px rgba(242, 143, 180, .15);
+}
+:root[data-theme="pink"][data-mode="dark"] body { background: radial-gradient(circle at 15% 0%, #3b1f2c 0, transparent 45%), radial-gradient(circle at 100% 100%, #2c1724 0, transparent 40%), var(--bg); background-attachment: fixed; }
+:root[data-theme="pink"][data-mode="dark"] .bunny-btn,
+:root[data-theme="pink"][data-mode="dark"] .toast .bunny { background: radial-gradient(circle at 50% 60%, rgba(255, 190, 210, .22), transparent 68%); border-radius: 50%; }
+:root[data-theme="pink"][data-mode="dark"] .bunny-hearts { text-shadow: 0 0 8px rgba(242, 143, 180, .45); }
+:root[data-theme="pink"][data-mode="dark"] .carrots { text-shadow: 0 0 10px rgba(255, 173, 102, .35); }
 :root[data-theme="pink"] .card { border-radius: 16px; }
 :root[data-theme="pink"] .btn, :root[data-theme="pink"] .lang-btn { border-radius: 999px; }
 
@@ -285,6 +316,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .bunny.munching .mouth { animation: munch .3s ease-in-out 4; transform-origin: 60px 92px; }
 @keyframes munch { 50% { transform: scale(.85) translateY(2px); } }
 .bunny.patting .fx, .bunny.munching .fx { display: inline; }
+.bunny .fx { fill: var(--heart); }
 .bunny .fx text { animation: float-up 1.3s ease-out forwards; }
 .bunny .fx text:nth-child(2) { animation-delay: .25s; }
 .bunny .fx text:nth-child(3) { animation-delay: .5s; }
@@ -294,7 +326,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .toast {
   pointer-events: auto; cursor: pointer; display: flex; align-items: center; gap: 12px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 8px 16px 8px 8px;
-  box-shadow: 0 8px 30px rgba(74, 42, 54, .18); animation: toast-in .35s ease;
+  box-shadow: var(--toast-shadow); animation: toast-in .35s ease;
 }
 .toast .bunny { width: 58px; height: 62px; flex: 0 0 auto; }
 .toast.big { padding: 14px 18px 14px 10px; }

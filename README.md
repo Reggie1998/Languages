@@ -112,7 +112,7 @@ The key is read only from the environment; it is never saved. Re-running only ma
 
 ## Carrots and Morkutė (Lithuanian)
 
-The Lithuanian course has a creamy pink look, even when the phone is in dark mode, and a bunny called Morkutė ("little carrot") on the Today page.
+The Lithuanian course has a creamy pink look (dark rose in dark mode) and a bunny called Morkutė ("little carrot") on the Today page. **Settings → Appearance** picks Light, Dark or Auto; Auto follows the device.
 
 - **Earning carrots 🥕:**
   - 1 per right answer, up to 30 a day;
