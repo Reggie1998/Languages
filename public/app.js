@@ -159,22 +159,31 @@ function norm(s) {
 
 // Pre-generated audio (scripts/make-audio.js) is preferred: same voice on every device, works offline.
 // public/audio/manifest.json lists which texts have a file for which voice.
+// Human recordings (made in the Recording studio) are listed under "recorded" and play before the generated voice.
 let audioManifest = { ext: 'mp3', voices: {} };
-const audioSets = {};
+const audioSets = {};      // generated voice: locale -> Set of keys
+const recordedSets = {};   // human recordings: locale -> Set of keys
+const validKey = (f) => typeof f === 'string' && /^[0-9a-z]+$/.test(f);
+const validLocale = (l) => /^[a-z]{2}-[A-Z]{2}$/.test(l);
 async function loadAudioManifest() {
   try {
     const r = await fetch('audio/manifest.json', { cache: 'no-cache' });
     if (!r.ok) return;
     const m = await r.json();
-    if (!m || typeof m !== 'object' || typeof m.voices !== 'object') return;
+    if (!m || typeof m !== 'object') return;
     audioManifest = { ext: m.ext === 'wav' ? 'wav' : 'mp3', voices: {} };
-    for (const [voice, info] of Object.entries(m.voices)) {
-      if (!/^[a-z]{2}-[A-Z]{2}$/.test(voice) || !info || !Array.isArray(info.files)) continue;
+    for (const [voice, info] of Object.entries(m.voices || {})) {
+      if (!validLocale(voice) || !info || !Array.isArray(info.files)) continue;
       audioManifest.voices[voice] = { name: String(info.name || ''), count: info.files.length };
-      audioSets[voice] = new Set(info.files.filter((f) => typeof f === 'string' && /^[0-9a-z]+$/.test(f)));
+      audioSets[voice] = new Set(info.files.filter(validKey));
+    }
+    for (const [locale, info] of Object.entries(m.recorded || {})) {
+      if (!validLocale(locale) || !info || !Array.isArray(info.files)) continue;
+      recordedSets[locale] = new Set(info.files.filter(validKey));
     }
   } catch { /* no audio files: device voices / Forvo are used */ }
 }
+function recordedUrl(locale, key) { return `audio/recorded/${locale}/${key}.wav`; }
 
 let voices = [];
 function loadVoices() { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; }
@@ -186,9 +195,11 @@ function speechLang() {
 function audioUrl(text) {
   const voice = speechLang();
   const key = LLShared.audioKey(text);
+  if (recordedSets[voice] && recordedSets[voice].has(key)) return recordedUrl(voice, key);
   return audioSets[voice] && audioSets[voice].has(key) ? `audio/${voice}/${key}.${audioManifest.ext}` : null;
 }
-function hasAudioFiles() { const v = audioManifest.voices[speechLang()]; return !!(v && v.count); }
+const recordedCount = (locale = speechLang()) => (recordedSets[locale] ? recordedSets[locale].size : 0);
+function hasAudioFiles() { const v = audioManifest.voices[speechLang()]; return !!(v && v.count) || recordedCount() > 0; }
 function findVoice() {
   const want = speechLang().toLowerCase();
   const prefix = want.split('-')[0];
@@ -544,11 +555,12 @@ function route() {
   const hash = location.hash.replace(/^#\/?/, '') || 'today';
   const [r, arg] = hash.split('/');
   session = null;
+  closeStudio();
   stopAudio();
   if (recorder) recorder.stop();
   renderHeader(r);
   window.scrollTo(0, 0);
-  const views = { today: renderToday, lessons: renderLessons, lesson: () => renderLesson(arg), words: renderWords, practice: renderPractice, sources: renderSources, settings: renderSettings, learn: renderLearnStart, quiz: () => startQuizRoute(arg) };
+  const views = { today: renderToday, lessons: renderLessons, lesson: () => renderLesson(arg), words: renderWords, practice: renderPractice, sources: renderSources, settings: renderSettings, studio: renderStudio, learn: renderLearnStart, quiz: () => startQuizRoute(arg) };
   (views[r] || renderToday)();
 }
 
@@ -990,13 +1002,400 @@ function renderSources() {
       <li><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a><div class="small muted">${esc(it.note || '')}</div></li>`).join('')}</ul></div>`).join('')}`;
 }
 
+// ---------------------------------------------------------------- recording studio (on the PC only)
+// Record every text yourself, listen back, keep or redo. Kept clips are cleaned up (silence trimmed,
+// volume evened out), saved by the local server into public/audio/recorded/ and play before the generated voice.
+
+const isLocalhost = () => ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const STUDIO_RATE = 22050;     // plenty for speech; keeps the files small
+const STUDIO_MAX_MS = 15000;   // a recording stops by itself after this
+let studio = null;
+
+/** Every text of the course in the order a learner meets it: day by day, that day's lesson phrases, then its words, each followed by its example. */
+function studioItems() {
+  const c = course();
+  const per = state.settings.wordsPerDay || 3;
+  const items = []; const seen = new Set();
+  const add = (text, hint, label, day) => {
+    const t = String(text).normalize('NFC').trim();
+    const key = LLShared.audioKey(t);
+    if (!t || seen.has(key)) return;
+    seen.add(key);
+    items.push({ text: t, hint: hint || '', label, day, key });
+  };
+  const days = Math.max(c.lessons.length, Math.ceil(c.words.length / per));
+  for (let d = 0; d < days; d++) {
+    const l = c.lessons[d];
+    if (l && l.table && l.table.say !== false) l.table.rows.forEach((r) => add(r[0], r.slice(1).filter(Boolean).join(' · '), `Lesson ${d + 1}: ${l.title}`, d + 1));
+    c.words.slice(d * per, (d + 1) * per).forEach((w, k) => {
+      add(w.w, w.en, `Word #${d * per + k + 1}`, d + 1);
+      if (w.ex) add(w.ex, w.exEn, `Example for “${w.w}”`, d + 1);
+    });
+  }
+  if (c.sample) add(c.sample, '', 'Sample phrase', days);
+  return items;
+}
+
+async function renderStudio() {
+  if (storage !== 'pc' || !isLocalhost()) {
+    view().innerHTML = `<div class="card"><h2>Recording studio</h2><p>The studio saves recordings into the project folder, so it only works on the PC: run <code>npm start</code> and open <code>http://localhost:4321/#/studio</code> there.</p><a class="btn ghost" href="#/settings">Back</a></div>`;
+    return;
+  }
+  view().innerHTML = '<div class="card muted">Loading…</div>';
+  let info;
+  try {
+    const r = await fetch('api/recordings', { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    info = await r.json();
+  } catch {
+    view().innerHTML = '<div class="card">Couldn’t reach the recording service. Restart the server (<code>npm start</code>) and reload.</div>';
+    return;
+  }
+  if (!location.hash.startsWith('#/studio')) return; // navigated away meanwhile
+  const locale = speechLang();
+  recordedSets[locale] = new Set(((info.locales && info.locales[locale]) || []).filter(validKey));
+  const items = studioItems();
+  const first = items.findIndex((it) => !recordedSets[locale].has(it.key));
+  studio = { locale, items, i: first < 0 ? 0 : first, phase: 'idle', take: null, msg: '', unpublished: info.unpublished };
+  view().innerHTML = `
+    <h1>Recording studio</h1>
+    <div id="studioMain"></div>
+    <details class="card studio-all"><summary>All ${items.length} texts, in learning order</summary><div id="studioList">${items.map((it, i) =>
+      `${i === 0 || items[i - 1].day !== it.day ? `<div class="studio-day small muted">Day ${it.day}</div>` : ''}<button class="studio-row" data-jump="${i}" data-key="${it.key}"><span class="tick">✓</span>${esc(it.text)} <span class="muted small">${esc(it.hint)}</span></button>`).join('')}</div></details>`;
+  view().onclick = onStudioClick;
+  document.addEventListener('keydown', onStudioKey);
+  markRows();
+  drawStudio();
+}
+
+function closeStudio() {
+  const st = studio;
+  if (!st) return;
+  studio = null;
+  document.removeEventListener('keydown', onStudioKey);
+  view().onclick = null;
+  clearTimeout(st.timer);
+  cancelAnimationFrame(st.raf);
+  if (st.mr && st.mr.state !== 'inactive') { st.mr.onstop = null; st.mr.stop(); }
+  if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
+  if (st.ctx) st.ctx.close().catch(() => {});
+  if (st.take) URL.revokeObjectURL(st.take.url);
+}
+
+function markRows() {
+  const set = recordedSets[studio.locale];
+  document.querySelectorAll('.studio-row').forEach((row) => {
+    row.classList.toggle('done', set.has(row.dataset.key));
+    row.classList.toggle('current', Number(row.dataset.jump) === studio.i);
+  });
+}
+
+function drawStudio() {
+  const st = studio;
+  const main = $('#studioMain');
+  if (!st || !main) return;
+  const it = st.items[st.i];
+  const set = recordedSets[st.locale];
+  const done = st.items.filter((x) => set.has(x.key)).length;
+  const saved = set.has(it.key);
+  const busy = st.phase === 'processing' || st.phase === 'saving';
+  const btn = (act, label, cls = 'ghost') => `<button class="btn ${cls}" data-studio="${act}" ${busy ? 'disabled' : ''}>${label}</button>`;
+  let buttons;
+  if (st.phase === 'recording') buttons = btn('stop', '⏹ Stop', 'recording');
+  else if (st.phase === 'review' || (busy && st.take)) buttons = btn('keep', '✓ Keep', '') + btn('play', '▶ Play again') + btn('record', '🎙 Record again') + btn('discard', '✕ Discard');
+  else buttons = btn('record', saved ? '🎙 Record again' : '🎙 Record', '') + (saved ? btn('saved', '▶ Saved clip') + btn('delete', 'Delete') : '');
+  main.innerHTML = `
+    <p class="muted">${esc(course().name)} (${esc(st.locale)}) · <b>${done}</b> of ${st.items.length} recorded</p>
+    <div class="bar" style="margin:0 0 16px"><i style="width:${(done / st.items.length) * 100}%"></i></div>
+    <div class="card studio">
+      <div class="small muted">${st.i + 1} / ${st.items.length} · Day ${it.day} · ${esc(it.label)}${saved ? ' · <span class="good-text">recorded ✓</span>' : ''}</div>
+      <div class="studio-text">${esc(it.text)} <button class="speak" title="Hear the current audio (L)" data-studio="hear">🔊</button></div>
+      <div class="muted">${esc(it.hint)}</div>
+      <div class="bar studio-meter"><i id="level" style="width:0"></i></div>
+      <div class="btn-row">${buttons}</div>
+      <div class="small studio-msg">${esc(st.phase === 'saving' ? 'Saving…' : st.phase === 'processing' ? 'Processing…' : st.msg)}</div>
+      <div class="btn-row studio-nav">${btn('prev', '← Previous')}${btn('next', 'Skip →')}</div>
+    </div>
+    <p class="small muted">Keys: <kbd>Space</kbd> record / stop · <kbd>Enter</kbd> keep · <kbd>P</kbd> play your take · <kbd>L</kbd> hear the current audio · <kbd>←</kbd> <kbd>→</kbd> previous / skip</p>
+    ${st.unpublished ? `<div class="card small"><b>${st.unpublished} recording${st.unpublished === 1 ? '' : 's'} not on GitHub yet.</b> When you’re done for now, run <code>npm run publish-audio</code> in the project folder. It commits and pushes them, and the phone app has them a minute or two later.</div>` : ''}`;
+}
+
+async function studioRecord() {
+  const st = studio;
+  if (!st || st.phase === 'recording' || st.phase === 'processing' || st.phase === 'saving') return;
+  if (!canRecord()) { st.msg = 'This browser can’t record here. Use Chrome or Edge on http://localhost.'; drawStudio(); return; }
+  if (!st.stream) {
+    try {
+      // no automatic gain or echo cancellation: the clip is levelled afterwards and should sound natural
+      st.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, autoGainControl: false, noiseSuppression: true } });
+    } catch {
+      st.msg = 'Microphone access was blocked. Allow the microphone for this site (icon in the address bar) and try again.';
+      drawStudio();
+      return;
+    }
+    if (studio !== st) { st.stream.getTracks().forEach((t) => t.stop()); return; }
+    st.ctx = new AudioContext();
+    st.analyser = st.ctx.createAnalyser();
+    st.analyser.fftSize = 1024;
+    st.ctx.createMediaStreamSource(st.stream).connect(st.analyser);
+  }
+  st.ctx.resume().catch(() => {});
+  stopAudio();
+  dropTake();
+  const chunks = [];
+  const mr = new MediaRecorder(st.stream);
+  st.mr = mr;
+  mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  mr.onstop = () => studioProcess(new Blob(chunks, { type: mr.mimeType || 'audio/webm' }));
+  mr.start();
+  st.phase = 'recording';
+  st.msg = 'Recording… press Space or Stop when you’ve said it.';
+  drawStudio();
+  meterLoop();
+  st.timer = setTimeout(studioStop, STUDIO_MAX_MS);
+}
+
+function studioStop() {
+  const st = studio;
+  if (!st || !st.mr || st.mr.state !== 'recording') return;
+  clearTimeout(st.timer);
+  st.phase = 'processing';
+  st.mr.stop();
+  drawStudio();
+}
+
+function meterLoop() {
+  const st = studio;
+  if (!st || st.phase !== 'recording') return;
+  const buf = new Float32Array(st.analyser.fftSize);
+  st.analyser.getFloatTimeDomainData(buf);
+  let peak = 0;
+  for (const x of buf) peak = Math.max(peak, Math.abs(x));
+  const el = $('#level');
+  if (el) {
+    el.style.width = `${Math.min(100, Math.round(peak * 110))}%`;
+    el.style.background = peak > 0.98 ? 'var(--bad)' : '';
+  }
+  st.raf = requestAnimationFrame(meterLoop);
+}
+
+async function studioProcess(blob) {
+  const st = studio;
+  if (!st) return;
+  let clip = null;
+  try {
+    clip = await cleanUpRecording(await st.ctx.decodeAudioData(await blob.arrayBuffer()));
+  } catch { /* handled below */ }
+  if (studio !== st) { if (clip) URL.revokeObjectURL(clip.url); return; }
+  if (!clip) {
+    st.phase = 'idle';
+    st.msg = 'Didn’t hear anything. Check that the right microphone is selected, then try again.';
+    drawStudio();
+    return;
+  }
+  st.take = clip;
+  st.phase = 'review';
+  st.msg = clip.warning || `${clip.duration.toFixed(1)} s. Keep it (Enter) or record again (Space).`;
+  drawStudio();
+  studioPlayTake();
+}
+
+/** Mono, without the key clicks at either end, silence trimmed, evened-out volume, short fades, as 16-bit WAV. */
+async function cleanUpRecording(buf) {
+  const sr = buf.sampleRate;
+  const n = buf.length;
+  const mono = new Float32Array(n);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels;
+  }
+  const data = mono.subarray(Math.min(n, Math.round(sr * 0.1)), Math.max(0, n - Math.round(sr * 0.15)));
+  if (data.length < sr * 0.1) return null;
+  let mean = 0;
+  for (const x of data) mean += x;
+  mean /= data.length;
+  // loudness per 10 ms
+  const frame = Math.round(sr * 0.01);
+  const rms = [];
+  for (let i = 0; i < data.length; i += frame) {
+    const end = Math.min(data.length, i + frame);
+    let s = 0;
+    for (let j = i; j < end; j++) { const x = data[j] - mean; s += x * x; }
+    rms.push(Math.sqrt(s / (end - i)));
+  }
+  const loudest = rms.reduce((a, b) => Math.max(a, b), 0);
+  if (loudest < 0.004) return null;
+  const threshold = Math.max(0.003, loudest * 0.05); // about 26 dB below the loudest part
+  const first = rms.findIndex((r) => r > threshold);
+  let last = rms.length - 1;
+  while (last > first && rms[last] <= threshold) last--;
+  const start = Math.max(0, first * frame - Math.round(sr * 0.12));
+  const end = Math.min(data.length, (last + 1) * frame + Math.round(sr * 0.2));
+  const seg = new Float32Array(end - start);
+  let peak = 0;
+  for (let i = 0; i < seg.length; i++) { seg[i] = data[start + i] - mean; peak = Math.max(peak, Math.abs(seg[i])); }
+  const gain = Math.min(0.89 / peak, 8);
+  const fade = Math.min(Math.round(sr * 0.01), seg.length >> 1);
+  for (let i = 0; i < seg.length; i++) {
+    let g = gain;
+    if (i < fade) g *= i / fade;
+    else if (i >= seg.length - fade) g *= (seg.length - 1 - i) / fade;
+    seg[i] *= g;
+  }
+  const outLen = Math.max(1, Math.round((seg.length * STUDIO_RATE) / sr));
+  const off = new OfflineAudioContext(1, outLen, STUDIO_RATE);
+  const ab = off.createBuffer(1, seg.length, sr);
+  ab.copyToChannel(seg, 0);
+  const src = off.createBufferSource();
+  src.buffer = ab;
+  src.connect(off.destination);
+  src.start();
+  const out = (await off.startRendering()).getChannelData(0);
+  const wav = encodeWav(out, STUDIO_RATE);
+  const duration = out.length / STUDIO_RATE;
+  const warning = peak > 0.98 ? 'That was too loud and may sound distorted: lean back a little and record again.'
+    : peak < 0.03 ? 'Very quiet, so the background noise got louder too: move closer to the microphone and record again.'
+    : duration > 9 ? 'That’s long: maybe it caught other sounds. Listen before keeping it.' : '';
+  return { blob: wav, url: URL.createObjectURL(wav), duration, warning };
+}
+
+function encodeWav(samples, rate) {
+  const v = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([v.buffer], { type: 'audio/wav' });
+}
+
+function playUrl(url) {
+  stopAudio();
+  return new Promise((resolve) => {
+    player.src = url;
+    player.playbackRate = 1;
+    player.onended = player.onerror = () => resolve();
+    player.play().catch(() => resolve());
+  });
+}
+function studioPlayTake() { if (studio && studio.take) playUrl(studio.take.url); }
+function dropTake() {
+  if (studio && studio.take) { URL.revokeObjectURL(studio.take.url); studio.take = null; }
+}
+
+async function studioKeep() {
+  const st = studio;
+  if (!st || st.phase !== 'review' || !st.take) return;
+  const it = st.items[st.i];
+  st.phase = 'saving';
+  drawStudio();
+  try {
+    const r = await fetch(`api/recordings/${st.locale}/${it.key}`, { method: 'PUT', headers: { 'Content-Type': 'audio/wav' }, body: st.take.blob });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `error ${r.status}`);
+    if (studio !== st) return;
+    recordedSets[st.locale].add(it.key);
+    if (j.unpublished !== undefined) st.unpublished = j.unpublished;
+    dropTake();
+    st.msg = `Saved: ${it.text}`;
+    st.phase = 'idle';
+    studioGo(nextUnrecorded(st.i), true);
+  } catch (e) {
+    if (studio !== st) return;
+    st.phase = 'review';
+    st.msg = `Couldn’t save: ${e.message}`;
+    drawStudio();
+  }
+}
+
+async function studioDelete() {
+  const st = studio;
+  const it = st.items[st.i];
+  if (!confirm(`Delete your recording of “${it.text}”?`)) return;
+  const r = await fetch(`api/recordings/${st.locale}/${it.key}`, { method: 'DELETE' }).catch(() => null);
+  if (studio !== st) return;
+  if (!r || !r.ok) { st.msg = 'Couldn’t delete it.'; drawStudio(); return; }
+  const j = await r.json().catch(() => ({}));
+  if (j.unpublished !== undefined) st.unpublished = j.unpublished;
+  recordedSets[st.locale].delete(it.key);
+  st.msg = 'Deleted.';
+  markRows();
+  drawStudio();
+}
+
+function nextUnrecorded(from) {
+  const { items, locale } = studio;
+  for (let k = 1; k <= items.length; k++) {
+    const j = (from + k) % items.length;
+    if (!recordedSets[locale].has(items[j].key)) return j;
+  }
+  return Math.min(from + 1, items.length - 1);
+}
+
+function studioGo(i, keepMsg) {
+  const st = studio;
+  if (!st || st.phase === 'recording' || st.phase === 'processing' || st.phase === 'saving') return;
+  st.i = Math.max(0, Math.min(st.items.length - 1, i));
+  dropTake();
+  st.phase = 'idle';
+  if (!keepMsg) st.msg = '';
+  stopAudio();
+  markRows();
+  drawStudio();
+}
+
+function studioAction(act) {
+  const st = studio;
+  if (!st) return;
+  const it = st.items[st.i];
+  if (act === 'record') studioRecord();
+  else if (act === 'stop') studioStop();
+  else if (act === 'keep') studioKeep();
+  else if (act === 'play') studioPlayTake();
+  else if (act === 'discard') { dropTake(); st.phase = 'idle'; st.msg = ''; drawStudio(); }
+  else if (act === 'saved') playUrl(`${recordedUrl(st.locale, it.key)}?v=${Date.now()}`);
+  else if (act === 'delete') studioDelete();
+  else if (act === 'hear') speak(it.text);
+  else if (act === 'next') studioGo(st.i + 1);
+  else if (act === 'prev') studioGo(st.i - 1);
+}
+
+function onStudioClick(e) {
+  const b = e.target.closest('[data-studio], [data-jump]');
+  if (!b || b.disabled) return;
+  b.blur(); // so Space/Enter go to the studio shortcuts, not to the last clicked button
+  if (b.dataset.jump !== undefined) { studioGo(Number(b.dataset.jump)); window.scrollTo(0, 0); return; }
+  studioAction(b.dataset.studio);
+}
+
+function onStudioKey(e) {
+  const t = e.target;
+  if (!studio || e.ctrlKey || e.metaKey || e.altKey || (t && t.closest && t.closest('input, textarea, select, summary'))) return;
+  const k = e.key;
+  const map = { ' ': studio.phase === 'recording' ? 'stop' : 'record', Enter: 'keep', p: 'play', P: 'play', l: 'hear', L: 'hear', ArrowRight: 'next', ArrowLeft: 'prev' };
+  if (!map[k]) return;
+  e.preventDefault();
+  studioAction(map[k]);
+}
+
 // ---------------------------------------------------------------- settings
 
 function renderSettings() {
   const st = state.settings;
   const c = course();
   const v = findVoice();
-  const audioInfo = hasAudioFiles() ? audioManifest.voices[speechLang()] : null;
+  const audioInfo = hasAudioFiles() ? (audioManifest.voices[speechLang()] || { name: '', count: 0 }) : null;
+  const rec = recordedCount();
+  const total = LLShared.audioTexts(c).length;
+  const audioText = !audioInfo
+    ? (v ? `No audio files yet; using this device’s voice “${esc(v.name)}”.` : `No audio files yet and no ${esc(c.name)} voice on this device, so 🔊 opens Forvo.`)
+    : [rec ? `${rec} of ${total} texts recorded by a person.` : '',
+      audioInfo.count ? `${rec ? 'The rest use' : 'Uses'} the generated voice “${esc(audioInfo.name)}” (${audioInfo.count} clips, Azure AI Speech).` : '',
+      rec && !audioInfo.count ? (v ? `The rest use this device’s voice “${esc(v.name)}”.` : 'The rest open Forvo.') : ''].filter(Boolean).join(' ');
   view().innerHTML = `
     <h1>Settings</h1>
     <div class="card">
@@ -1008,11 +1407,11 @@ function renderSettings() {
         <select id="rate">${[[0.7, 'Slow'], [0.85, 'Relaxed'], [1, 'Normal']].map(([r, l]) => `<option value="${r}" ${r === st.rate ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="field"><div><b>Play words automatically</b><div class="muted small">On flashcards.</div></div>
         <input type="checkbox" id="auto" ${st.autoSpeak ? 'checked' : ''}></div>
-      <div class="field"><div><b>Audio for ${esc(c.name)}</b><div class="muted small">${audioInfo
-          ? `Recorded neural voice “${esc(audioInfo.name)}” (${audioInfo.count} clips, generated with Azure AI Speech).`
-          : v ? `No audio files yet; using this device’s voice “${esc(v.name)}”.`
-          : `No audio files yet and no ${esc(c.name)} voice on this device, so 🔊 opens Forvo.`}</div></div>
+      <div class="field"><div><b>Audio for ${esc(c.name)}</b><div class="muted small">${audioText}</div></div>
         <button class="speak" data-say="${esc(c.sample)}">🔊</button></div>
+      ${storage === 'pc' && isLocalhost() ? `
+      <div class="field"><div><b>Recording studio</b><div class="muted small">Record the ${esc(c.name)} words and sentences yourself, in the order they’re learned. Approved clips are saved into the project and play before the generated voice.</div></div>
+        <a class="btn ghost small" href="#/studio">Open</a></div>` : ''}
       ${audioInfo && navigator.serviceWorker && navigator.serviceWorker.controller ? `
       <div class="field"><div><b>Offline audio</b><div class="muted small">Clips you’ve played already work offline. Download all ${esc(c.name)} clips (${esc(speechLang())}) to have every word offline.</div><div class="small" id="dlStatus"></div></div>
         <button class="btn ghost small" id="dlAudio">Download</button></div>` : ''}
@@ -1054,7 +1453,10 @@ function renderSettings() {
 async function downloadAudio() {
   const btn = $('#dlAudio'); const status = $('#dlStatus');
   const voice = speechLang();
-  const urls = [...(audioSets[voice] || [])].map((k) => `audio/${voice}/${k}.${audioManifest.ext}`);
+  const urls = [
+    ...[...(recordedSets[voice] || [])].map((k) => recordedUrl(voice, k)),
+    ...[...(audioSets[voice] || [])].filter((k) => !(recordedSets[voice] && recordedSets[voice].has(k))).map((k) => `audio/${voice}/${k}.${audioManifest.ext}`),
+  ];
   btn.disabled = true;
   let done = 0; let failed = 0;
   const queue = urls.slice();

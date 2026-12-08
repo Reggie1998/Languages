@@ -60,13 +60,34 @@ Audio on phones: Android and iPhone usually have a Portuguese voice; Lithuanian 
 
 Every 🔊 button tries three things, in order:
 
-1. **Audio files** in `public/audio/`, made once with Azure AI Speech neural voices (see below). They play the same everywhere and work offline.
-2. **The device's own speech voice.** Microsoft Edge has good online "Natural" voices for Lithuanian and both Portuguese accents; phones vary.
-3. **[Forvo](https://forvo.com)**, which has recordings by native speakers.
+1. **Your own recordings**, made in the Recording studio (see below).
+2. **Generated audio files** in `public/audio/`, made once with Azure AI Speech neural voices (see below). They play the same everywhere and work offline.
+3. **The device's own speech voice.** Microsoft Edge has good online "Natural" voices for Lithuanian and both Portuguese accents; phones vary.
+4. **[Forvo](https://forvo.com)**, which has recordings by native speakers.
 
 Pick the Portuguese accent (Brazil / Portugal) and the speed in Settings.
 
-### Making the audio files (one time, free)
+### Recording the audio yourself (a little at a time)
+
+The studio runs on the PC, because it saves files into this folder.
+
+1. Run `npm start` and open `http://localhost:4321/#/studio` in Chrome or Edge, or go to **Settings → Recording studio**. Allow the microphone when asked.
+2. The studio shows every word, example sentence and lesson phrase in the order the course teaches them, day by day. It starts at the first one you haven't recorded.
+3. Press <kbd>Space</kbd> and say it, then <kbd>Space</kbd> again to stop. Your take plays back: press <kbd>Enter</kbd> to keep it, or <kbd>Space</kbd> to record it again. Keeping it saves the clip and moves on to the next one.
+   - <kbd>P</kbd> plays your take again, <kbd>L</kbd> plays the current audio, and <kbd>←</kbd> / <kbd>→</kbd> go back or skip.
+   - "All texts" at the bottom jumps to any text, so you can redo or delete one.
+4. Each kept clip is cleaned up before it's saved: silence and key clicks are trimmed and the volume is evened out. It goes to `public/audio/recorded/<accent>/` as a WAV file, and the app plays it from then on.
+5. When you're done for the day, run:
+
+   ```powershell
+   npm run publish-audio
+   ```
+
+   It commits only `public/audio/` and pushes it. The phone app has the new clips a minute or two later.
+
+Saving only works from the PC itself. In LAN mode, a phone or anyone else on the Wi-Fi can't add or delete recordings. Recordings are about 45 KB per second of speech, so all 455 Lithuanian texts come to roughly 30 MB.
+
+### Making the generated audio files (one time, free)
 
 The clips are synthetic. Azure's neural text-to-speech creates them; they are not recordings of real people. Voices: `lt-LT-OnaNeural`, `pt-BR-FranciscaNeural` and `pt-PT-RaquelNeural`, set at the top of `scripts/make-audio.js`.
 
